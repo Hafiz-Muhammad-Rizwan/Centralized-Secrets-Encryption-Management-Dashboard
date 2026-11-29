@@ -6,6 +6,12 @@
 > and `REMEDIATION_SUMMARY.md` for the current release. The remaining sections below
 > describe the preceding authentication-only review; older test counts, missing
 > vault statements and fail-closed Redis policy are historical.
+>
+> **Superseded WSES formula (2026-11-29):** The formula and 1/3/5 scoring in
+> section 7 are preserved as historical evidence only. The current canonical
+> weighted 0–100 model, bands and machine-readable register are defined in
+> [security/RISK_METHODOLOGY.md](security/RISK_METHODOLOGY.md); do not combine
+> scores from the two models.
 
 
 Date: 2026-11-07 (Asia/Karachi). Scope: current repository, server authentication,

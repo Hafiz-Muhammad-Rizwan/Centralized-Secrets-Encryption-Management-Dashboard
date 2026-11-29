@@ -10,8 +10,9 @@ This document records the complete, database-backed implementation and integrati
 - **Database Migrations:**
   - `supabase/migrations/202611070002_vault_security.sql`: Core vault tables, RLS policies, session verification, and cryptographic RPCs.
   - `supabase/migrations/202611080003_module_backend.sql`: Metadata columns (`secret_type`, `environment`, `service`, `rotation_policy`), module-specific RPC functions (`vault_create_module`, `vault_list_modules`, `vault_rotate_module`).
+  - `supabase/migrations/202611290001_authorization_remediation.sql`: Mandatory correction after `202611080003`; restores strict session/MFA approval guards and contains memberships, approvals, sessions and grants pending administrator review.
 - **Cryptographic Envelope:** Node.js AES-256-GCM envelope encryption (`src/lib/vault/crypto.ts`). Root key stored exclusively in server environment variable `ENCRYPTION_KEY`.
-- **Authorization & Security:** Supabase Auth session with verified AAL2 (TOTP) factor, forced Row Level Security (RLS), role validation (`team_lead` required for creation, rotation, and deletion), and parameterized SQL / PLpgSQL stored procedures preventing SQL injection.
+- **Authorization & Security:** Supabase Auth session with a strictly validated session ID/authentication time and approved AAL2 (TOTP) factor, forced Row Level Security (RLS), role validation (`team_lead` required for creation, rotation, and deletion), exact-origin/JSON/Fetch Metadata checks on mutating APIs, and parameterized SQL / PLpgSQL stored procedures preventing SQL injection.
 
 ---
 
@@ -98,6 +99,11 @@ This document records the complete, database-backed implementation and integrati
 | **Module 2** (Zaid Hassan) | `rotateSecret` / `/api/secrets-directory` | `POST` | Update / Re-encrypt | `vault_rotate_module` RPC |
 | **Module 2** (Zaid Hassan) | `deleteSecret` / `/api/secrets-directory` | `DELETE` | Delete Record | `vault_delete` RPC |
 
+Authenticated `POST`/`DELETE` Route Handlers require the exact configured
+`APP_ORIGIN`, reject cross-site Fetch Metadata, and require
+`Content-Type: application/json` for JSON bodies. Missing/unsafe origin
+configuration fails closed. Server Actions retain Next.js Origin/Host protection.
+
 ---
 
 ## 5. Verification & Testing
@@ -105,7 +111,7 @@ This document records the complete, database-backed implementation and integrati
 All security tests, TypeScript compilation, and Next.js production builds execute cleanly:
 
 ```sh
-# Run security and module unit tests (49 passing tests)
+# Run security, module and risk-methodology tests (76 passing tests)
 npm run test:security
 
 # Typecheck
@@ -116,6 +122,15 @@ npm run lint
 
 # Production build
 npm run build
+```
+
+Risk-governance validation is separate from runtime module tests:
+
+```sh
+npm run risk:check
+npm run risk:report
+# Expected to exit 2 while real-secret release gates remain unresolved
+npm run risk:release
 ```
 
 Database security tests in `tests/sql/vault-security.sql` verify:

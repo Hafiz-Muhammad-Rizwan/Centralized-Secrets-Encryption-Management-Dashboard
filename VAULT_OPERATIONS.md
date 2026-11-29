@@ -5,37 +5,90 @@ The owner selected **Node.js crypto + environment-held encryption keys**, not AW
 KMS. No paid key-management service or new production dependency is required.
 Hosting, database, Redis and email services still have their own quotas/pricing.
 
-## Apply before enabling the encrypted vault
+## Apply before protected workspace access or the encrypted vault
 
-Workspace login itself uses native Supabase email/password + TOTP and only needs
-the membership migration. The additional migration below is required before the
-server-side vault or account session controls are enabled.
+The current server guard always calls `check_workspace_session()`, and AAL2 access
+also requires `check_mfa_approval()`. The security migration is therefore
+mandatory for workspace access, not only for vault/account UI features.
+`SECURITY_DATA_ENABLED` and `VAULT_ENABLED` below control feature exposure; they do
+not disable the base session or factor-approval checks.
 
-1. Back up the project and record the existing memberships and verified MFA factors.
-   Independently verify that existing factors are legitimate: the migration
-   grandfather-approves them to preserve existing logins.
+1. Back up the project and record trusted pre-incident memberships, verified MFA
+   factors, sessions and grants. Do not treat roles or factors created while
+   `202611080003` was active as legitimate without independent review.
 2. In a staging Supabase project, run the existing membership migration if not
-   already applied, then `supabase/migrations/202611070002_vault_security.sql` and
-   `supabase/migrations/202611080003_module_backend.sql`. The second vault migration
-   adds the Activity 6 module metadata columns and the `vault_create_module`,
-   `vault_list_modules`, and `vault_rotate_module` RPCs. Do not run the original
-   create-table migration twice. Migrations are transactional; do not edit an
-   already-applied migration to make future changes.
-3. Verify the same migration against your Supabase version (it reads
+   already applied, then `supabase/migrations/202611070002_vault_security.sql`,
+   `supabase/migrations/202611080003_module_backend.sql`, and finally
+   `supabase/migrations/202611290001_authorization_remediation.sql`. The second
+   vault migration adds the Activity 6 module metadata columns and RPCs. The final
+   migration corrects its authorization regression. Do not run the original
+   create-table migration twice, and do not edit an already-applied migration.
+3. Understand the correction before running it on a live project. It deactivates
+   **all** memberships, clears **all** factor approvals and bootstrap tokens,
+   revokes observed sessions, expires outstanding grants, and sets an
+   account-wide authentication-time cutoff for every existing Auth user. This is
+   intentional fail-closed containment, not a transparent upgrade. The initial
+   `202611070002` grandfathering of verified factors is superseded; those approvals
+   are cleared and must be reviewed explicitly.
+4. Verify the migration against your Supabase version (it reads
    `auth.mfa_factors`). PostgreSQL fixture tests are not a live Supabase test.
    Keep `vault_private` OUT of the Data API exposed schemas. Never grant app roles
    access to its tables or private functions. Public RPC functions recheck the
    caller, role, MFA approval, session and secret ownership/grant independently.
-4. Enable Supabase TOTP. Workspace login enrolls/verifies TOTP directly through
-   Supabase. The encrypted vault additionally checks the migration's
-   `vault_private.approved_factors` table; this approval workflow is separate from
-   workspace login and must be reconciled by the administrator before enabling
-   `VAULT_ENABLED`. Do not publish factor-approval SQL as an RPC.
-5. Configure the environment below and test with dedicated accounts. The vault
-   database functions deny AAL2 vault access if the factor-approval functions are
-   unavailable. This is deliberate, not an optional fail-open fallback.
-6. Enable security session tracking, then enable the vault only after the tests
-   and operational gates below pass. No live project was modified by this work.
+5. Enable Supabase TOTP. First-factor enrollment requires an administrator-issued,
+   identity-verified bootstrap token from `supabase/admin/issue_bootstrap_token.sql`.
+   The app authorizes that token before provider enrollment and immediately
+   registers the factor. Direct-provider enrollment without approval is denied for
+   both workspace and vault access. Do not publish approval SQL as an RPC.
+6. Configure the environment below and test with dedicated accounts. Missing
+   session/approval RPCs, AAL1 vault requests or unapproved verified factors deny
+   access. Enable account/vault features only after restoration and the remaining
+   operational gates pass. No live project was modified by this work.
+
+### Administrator review and restoration after containment
+
+Keep protected routes unavailable until review is complete. Compare the current
+inventory with trusted records; `202611080003` may have overwritten roles with
+`team_lead` and auto-approved factors.
+
+```sql
+select m.user_id, m.role, m.active, f.id as factor_id, f.factor_type, f.status,
+       f.created_at, f.updated_at
+from public.workspace_members m
+left join auth.mfa_factors f on f.user_id = m.user_id
+order by m.user_id, f.created_at;
+```
+
+Restore only reviewed identities and factors in one administrator transaction.
+Replace the example UUIDs and roles with the approved inventory; do not use a
+blanket “all users” update.
+
+```sql
+begin;
+
+insert into public.workspace_members(user_id, role, active)
+values
+  ('00000000-0000-0000-0000-000000000001', 'developer', true),
+  ('00000000-0000-0000-0000-000000000002', 'security_analyst', true)
+on conflict (user_id) do update
+  set role = excluded.role, active = true;
+
+insert into vault_private.approved_factors(user_id, factor_id)
+values
+  ('00000000-0000-0000-0000-000000000001', '30000000-0000-0000-0000-000000000001'),
+  ('00000000-0000-0000-0000-000000000002', '30000000-0000-0000-0000-000000000002')
+on conflict (factor_id) do nothing;
+
+commit;
+```
+
+Each approved factor must already belong to that user and be `verified` TOTP.
+Users must then start a **new sign-in/MFA session**; the containment cutoff rejects
+old authentication times even if a provider JWT otherwise remains valid. Review
+provider sessions separately. Reissue grants only after confirming the secret
+owner, recipient and intended expiry. Record the review and verify the
+`authorization_containment_applied` event plus denied-access tests before enabling
+`VAULT_ENABLED`.
 
 ## Environment
 
@@ -44,8 +97,8 @@ Never use a Supabase service-role key for this application.
 
 | Variable | Purpose |
 | --- | --- |
-| `APP_ORIGIN` | Canonical HTTPS origin, e.g. `https://your-app.vercel.app`; no path/query. Used for recovery and CSP reporting. |
-| `SECURITY_DATA_ENABLED=true` | Enable app session inventory/revocation checks after migration. Required for account mutations and the real vault. |
+| `APP_ORIGIN` | Canonical HTTPS origin, e.g. `https://your-app.vercel.app`; no path/query. Used for recovery, CSP reporting and exact-origin validation of authenticated mutating API requests. Missing/unsafe values make those mutations fail closed. |
+| `SECURITY_DATA_ENABLED=true` | Enable account session inventory/revocation UI and mutations; required for the real vault. Base workspace session and MFA-approval checks always run after the mandatory security migration. |
 | `VAULT_ENABLED=true` | Explicitly enable real storage after rollout verification. Omit/false until ready. |
 | `ENCRYPTION_KEY` | Server-only 32 random bytes encoded as canonical base64. Never prefix with NEXT_PUBLIC. |
 | `ENCRYPTION_KEY_ID` | Non-secret version, default `v1`; change when replacing the root key. |
@@ -111,10 +164,11 @@ also rejected. All vault SQL operations independently enforce this check.
 
 `/account/` lists the most recent 100 sessions observed by this app, not every
 Supabase device. Provider access JWTs can still be valid until expiry for unrelated
-services; immediate revocation is enforced by this app/database's checks. Direct
-Supabase Auth token issuance and APIs outside this application need their own
-controls. Enabling SECURITY_DATA_ENABLED is mandatory to enforce revocation on
-sample workspace pages too.
+services; immediate revocation is enforced by this app/database's checks. The
+workspace guard and vault SQL enforce revocation regardless of
+`SECURITY_DATA_ENABLED`; that flag only exposes the account management features.
+Direct Supabase Auth token issuance and APIs outside this application need their
+own controls.
 
 ## Access and audit semantics
 
@@ -164,6 +218,12 @@ this repository.
 
 ## Retirement, governance, recovery and release gates
 
+- Use [security/risk-register.json](security/risk-register.json) as the current
+  risk and release record. Run `npm run risk:check` for structural validation and
+  `npm run risk:report` for the deterministic CI artifact. Before allowing real
+  secrets, run `npm run risk:release`; a valid register is not approval. Update a
+  blocking gate only with its required evidence and owner approval. The current
+  decision is **NO-GO**, with operational and independent-assurance gates open.
 - Run **Retire legacy GitHub Pages** manually in Actions, or unpublish in Settings
   → Pages. The workflow deletes the old site instead of exporting the server app.
   Verify the old URL and nested routes return 404. No live retirement has been
@@ -192,8 +252,10 @@ this repository.
 - Rollback: disable VAULT_ENABLED first. Keep approval/session checks and the schema;
   do not deploy old code that omits them or drop the encryption/audit tables.
 - Release tests: separate users for all three roles; first-factor bootstrap and
-  direct-provider enrollment bypass; TOTP recovery; password change/global sign-out
-  across two sessions; denied cross-user read/replace/delete/grant; expiry/revocation;
-  audit write failure; Redis outage/recovery; backup/key restore; SMTP delivery;
-  alert receipt; production headers and legacy retirement. Obtain independent
-  security review before allowing real customer secrets.
+  direct-provider enrollment bypass; strict missing/revoked/stale session denial;
+  exact-origin/JSON/Fetch Metadata rejection on mutating APIs; TOTP recovery;
+  password change/global sign-out across two sessions; denied cross-user
+  read/replace/delete/grant; expiry/revocation; audit write failure; Redis
+  outage/recovery; backup/key restore; SMTP delivery; alert receipt; production
+  headers and legacy retirement. Obtain independent security review before
+  allowing real customer secrets.

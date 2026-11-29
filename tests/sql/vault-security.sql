@@ -13,9 +13,9 @@ begin
     'exp',extract(epoch from now()+interval '1 hour')::bigint,
     'amr',jsonb_build_array(jsonb_build_object('method','password','timestamp',extract(epoch from now())::bigint)))::text,false);
 end $$;
-insert into auth.users values ('00000000-0000-0000-0000-000000000001'),('00000000-0000-0000-0000-000000000002'),('00000000-0000-0000-0000-000000000003'),('00000000-0000-0000-0000-000000000004');
+insert into auth.users values ('00000000-0000-0000-0000-000000000001'),('00000000-0000-0000-0000-000000000002'),('00000000-0000-0000-0000-000000000003'),('00000000-0000-0000-0000-000000000004'),('00000000-0000-0000-0000-000000000005');
 insert into auth.mfa_factors
-  select ('30000000-0000-0000-0000-00000000000' || n)::uuid, ('00000000-0000-0000-0000-00000000000' || n)::uuid,'verified','totp' from generate_series(1,4) n;
+  select ('30000000-0000-0000-0000-00000000000' || n)::uuid, ('00000000-0000-0000-0000-00000000000' || n)::uuid,'verified','totp' from generate_series(1,5) n;
 insert into vault_private.approved_factors select user_id,id from auth.mfa_factors;
 insert into public.workspace_members(user_id,role) values
  ('00000000-0000-0000-0000-000000000001','team_lead'),('00000000-0000-0000-0000-000000000002','team_lead'),
@@ -36,6 +36,15 @@ select public.test_assert(not public.register_mfa_factor('30000000-0000-0000-000
 select public.test_denied('select public.vault_list()');
 select public.test_denied('select * from vault_private.secrets');
 select public.test_denied('update public.workspace_members set role=''security_analyst''');
+select public.test_login('00000000-0000-0000-0000-000000000001','aal2','10000000-0000-0000-0000-000000000001');
+select set_config('request.jwt.claims',jsonb_set(auth.jwt(),'{session_id}','null')::text,false);
+select public.test_assert(not public.check_workspace_session(),'missing session id rejected');
+select public.test_denied('select public.vault_list_modules()');
+select set_config('request.jwt.claims',jsonb_set(auth.jwt(),'{amr}','[]')::text,false);
+select public.test_assert(not public.check_workspace_session(),'missing authentication time rejected');
+select public.test_login('00000000-0000-0000-0000-000000000005','aal2','10000000-0000-0000-0000-000000000005');
+select public.test_denied('select public.vault_list_modules()');
+select public.test_assert(not exists(select 1 from public.workspace_members where user_id='00000000-0000-0000-0000-000000000005'),'missing membership is not auto-created');
 select public.test_login('00000000-0000-0000-0000-000000000001','aal2','10000000-0000-0000-0000-000000000001');
 select public.vault_create('20000000-0000-0000-0000-000000000001','test record','{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}'::jsonb);
 select public.test_assert((select count(*)=1 from public.vault_list()),'owner list');
@@ -74,6 +83,7 @@ reset role;
 update public.workspace_members set active=false where user_id='00000000-0000-0000-0000-000000000003';
 set role authenticated;
 select public.test_denied('select public.vault_list()');
+select public.test_assert((select active=false from public.workspace_members where user_id='00000000-0000-0000-0000-000000000003'),'inactive membership is not reactivated');
 select public.test_login('00000000-0000-0000-0000-000000000001','aal2','10000000-0000-0000-0000-000000000001');
 select public.test_assert((select count(*)=1 from public.workspace_sessions()),'own session inventory');
 select public.revoke_workspace_sessions();
@@ -106,4 +116,40 @@ select public.test_denied('select public.vault_create(''20000000-0000-0000-0000-
 reset role;
 select public.test_assert(not exists(select 1 from vault_private.secrets where id='20000000-0000-0000-0000-000000000002'),'audit failure rolls back creation');
 drop trigger test_audit_failure on vault_private.events;
+
+-- Containment regression: seed state under the defective guards, then reapply the
+-- corrective migration and prove it fails closed before administrator restoration.
+insert into auth.users values ('00000000-0000-0000-0000-000000000006');
+insert into auth.mfa_factors values
+  ('30000000-0000-0000-0000-000000000006','00000000-0000-0000-0000-000000000006','verified','totp');
+insert into public.workspace_members(user_id,role,active) values
+  ('00000000-0000-0000-0000-000000000006','team_lead',true);
+insert into vault_private.approved_factors values
+  ('00000000-0000-0000-0000-000000000006','30000000-0000-0000-0000-000000000006');
+insert into vault_private.bootstrap_tokens(user_id,token_hash,expires_at) values
+  ('00000000-0000-0000-0000-000000000006',encode(sha256(convert_to(repeat('c',64),'UTF8')),'hex'),now()+interval '30 minutes');
+insert into vault_private.sessions(id,user_id,expires_at) values
+  ('10000000-0000-0000-0000-000000000006','00000000-0000-0000-0000-000000000006',now()+interval '1 hour');
+insert into vault_private.grants(secret_id,user_id,expires_at) values
+  ('20000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000006',now()+interval '1 hour');
+\ir ../../supabase/migrations/202611290001_authorization_remediation.sql
+select public.test_assert(not exists(select 1 from public.workspace_members where active),'containment deactivates every membership');
+select public.test_assert(not exists(select 1 from vault_private.approved_factors),'containment clears every factor approval');
+select public.test_assert(not exists(select 1 from vault_private.bootstrap_tokens),'containment clears bootstrap tokens');
+select public.test_assert(not exists(select 1 from vault_private.sessions where revoked_at is null),'containment revokes observed sessions');
+select public.test_assert(not exists(select 1 from vault_private.grants where expires_at>now()),'containment expires outstanding grants');
+select public.test_assert(exists(select 1 from vault_private.account_security where user_id='00000000-0000-0000-0000-000000000006'),'containment sets account authentication cutoff');
+
+update public.workspace_members set active=true where user_id='00000000-0000-0000-0000-000000000006';
+insert into vault_private.approved_factors values
+  ('00000000-0000-0000-0000-000000000006','30000000-0000-0000-0000-000000000006');
+set role authenticated;
+select public.test_login('00000000-0000-0000-0000-000000000006','aal2','10000000-0000-0000-0000-000000000006');
+select set_config('request.jwt.claims',jsonb_set(auth.jwt(),'{amr}',jsonb_build_array(jsonb_build_object('method','password','timestamp',extract(epoch from now()-interval '10 minutes')::bigint)))::text,false);
+select public.test_assert(not public.check_workspace_session(),'reviewed membership cannot reuse a contained session');
+select public.test_login('00000000-0000-0000-0000-000000000006','aal2','10000000-0000-0000-0000-000000000007');
+select public.test_assert(public.check_workspace_session(),'fresh session allowed after reviewed restoration');
+select public.test_assert(public.check_mfa_approval(),'reviewed factor approved after restoration');
+reset role;
+
 select 'SQL SECURITY TESTS PASSED' as result;

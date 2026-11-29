@@ -9,10 +9,17 @@ when the backend is enabled; they do not fall back to sample secrets.
 
 **New code is not a deployed or certified production vault.** Follow
 [VAULT_OPERATIONS.md](VAULT_OPERATIONS.md) before deploying. Apply the membership
-migration first so each signed-in account has an active role. Workspace login uses
-Supabase TOTP directly: users enroll their own authenticator at first sign-in and
-verify it on later sign-ins. The optional vault migration keeps its separate
-factor-approval and session controls.
+and security migrations before workspace access. Every protected request checks a
+real session ID, authentication time and revocation cutoff; AAL2 access also
+requires an administrator-approved factor. First-factor enrollment requires an
+identity-verified, single-use administrator bootstrap token, not a password alone.
+
+If `202611080003_module_backend.sql` was applied, the mandatory
+`202611290001_authorization_remediation.sql` correction intentionally deactivates
+all memberships, clears factor approvals and bootstrap tokens, revokes observed
+sessions, expires grants and establishes an account-wide authentication cutoff.
+An administrator must review and explicitly restore legitimate memberships and
+factors. Old sessions cannot be trusted after containment.
 
 The owner-selected encryption design uses built-in Node.js AES-256-GCM and a
 server-only `ENCRYPTION_KEY` environment variable, with a fresh wrapped data key per
@@ -25,6 +32,7 @@ npm ci
 cp .env.example .env.local   # fill in your Supabase URL + publishable key
 npm run dev
 npm run test:security
+npm run risk:check
 npx tsc --noEmit
 npm run lint
 npm run build
@@ -32,14 +40,28 @@ npm start
 ```
 
 Apply `supabase/migrations/202611060001_workspace_members.sql` once in the
-Supabase SQL Editor, then insert an active role for each account
-(`team_lead`, `developer`, or `security_analyst`). To enable the encrypted vault and
-the database-backed modules, apply `202611070002_vault_security.sql` followed by
-`202611080003_module_backend.sql`. See [SUPABASE_AUTH_SETUP.md](SUPABASE_AUTH_SETUP.md)
-and [ACTIVITY_6_BACKEND_MODULES.md](ACTIVITY_6_BACKEND_MODULES.md).
+Supabase SQL Editor. Before enabling protected workspace access, apply
+`202611070002_vault_security.sql`, `202611080003_module_backend.sql`, and then the
+mandatory `202611290001_authorization_remediation.sql` correction in that order.
+The correction contains the authorization regression in `202611080003`; complete
+its administrator review/restoration procedure before signing users back in.
+Explicitly assign each reviewed account a role (`team_lead`, `developer`, or
+`security_analyst`). Real storage remains disabled unless
+`SECURITY_DATA_ENABLED=true` and `VAULT_ENABLED=true` are configured. See
+[SUPABASE_AUTH_SETUP.md](SUPABASE_AUTH_SETUP.md) and
+[ACTIVITY_6_BACKEND_MODULES.md](ACTIVITY_6_BACKEND_MODULES.md).
 
 CI additionally runs isolated PostgreSQL authorization tests, scans dependencies,
-and produces an SBOM. Do not execute `tests/sql/` against a live project.
+validates the security risk register, produces a risk-report artifact, and produces
+an SBOM. Do not execute `tests/sql/` against a live project.
+
+STRIDE, PASTA, OCTAVE, FMEA and WSES are implemented as a documented and
+machine-validated risk-analysis process in [security/RISK_METHODOLOGY.md](security/RISK_METHODOLOGY.md),
+not as runtime security controls. Run `npm run risk:check` for structural
+validation, `npm run risk:report` for the deterministic JSON report, and
+`npm run risk:release` before real-secret rollout. The current real-secret release
+decision is **NO-GO** until the register's blocking operational and independent
+assurance gates pass.
 
 Vercel runs the Next.js server at the domain root; static export is unsupported.
 Old `out/` directories/ZIPs may still exist locally or in history and must not be

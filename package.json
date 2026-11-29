@@ -7,7 +7,10 @@
     "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
-    "test:security": "node --test tests/*.test.mjs"
+    "test:security": "node --test tests/*.test.mjs",
+    "risk:check": "node scripts/security/risk-register.mjs",
+    "risk:report": "node scripts/security/risk-register.mjs --output risk-report.json",
+    "risk:release": "node scripts/security/risk-register.mjs --enforce-release"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

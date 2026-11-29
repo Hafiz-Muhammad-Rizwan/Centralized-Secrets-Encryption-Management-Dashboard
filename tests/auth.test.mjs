@@ -18,9 +18,14 @@ function moduleAt(path, imports = {}, env = {}) {
 }
 const policy = moduleAt('src/lib/auth/policy.ts');
 const redirect = (path) => { throw Error(`redirect:${path}`); };
-function authModule({ user = { id: 'verified', user_metadata: { role: 'team_lead' } }, member = null, userError = null, memberError = null, offline = false, aal = 'aal2', claimsError = null, subject = 'verified', sessionAllowed = true, securityEnabled = false } = {}) {
+function authModule({ user = { id: 'verified', user_metadata: { role: 'team_lead' } }, member = null, userError = null, memberError = null, offline = false, aal = 'aal2', claimsError = null, subject = 'verified', sessionAllowed = true, factorApproved = true, sessionError = null, approvalError = null } = {}) {
+  const rpcCalls = [];
   const client = {
-    rpc: async () => ({ data: sessionAllowed, error: null }),
+    rpc: async name => {
+      rpcCalls.push(name);
+      if (name === 'check_mfa_approval') return { data: factorApproved, error: approvalError };
+      return { data: sessionAllowed, error: sessionError };
+    },
     auth: { async getUser() { if (offline) throw Error('offline'); return { data: { user }, error: userError }; }, async getClaims() { return { data: { claims: { sub: subject, aal } }, error: claimsError }; } },
     from(table) {
       assert.equal(table, 'workspace_members');
@@ -30,12 +35,14 @@ function authModule({ user = { id: 'verified', user_metadata: { role: 'team_lead
       } }; } };
     },
   };
-  return moduleAt('src/lib/auth/access.ts', {
+  const auth = moduleAt('src/lib/auth/access.ts', {
     'next/navigation': { redirect },
     '@/lib/supabase/server': { createAuthClient: async () => client },
     './policy': policy,
     '@/lib/security/audit': { audit() {} },
-  }, { SECURITY_DATA_ENABLED: securityEnabled ? 'true' : 'false' });
+  }, { SECURITY_DATA_ENABLED: 'false' });
+  auth.rpcCalls = rpcCalls;
+  return auth;
 }
 
 test('no identity, forged metadata, missing role, disabled role, DB errors and outages deny access', async () => {
@@ -136,8 +143,29 @@ test('a password-only session cannot enter any protected role even with a valid 
 });
 
 
-test('AAL2 cannot bypass an enabled session revocation check', async () => {
-  const auth = authModule({ member: { role: 'developer', active: true }, sessionAllowed: false, securityEnabled: true });
-  assert.equal(await auth.currentAccess(), null);
-  await assert.rejects(auth.requireRole('developer'), /redirect:\/login/);
+test('workspace access always enforces session revocation checks', async () => {
+  for (const settings of [{ sessionAllowed: false }, { sessionError: Error('unavailable') }]) {
+    const auth = authModule({ member: { role: 'developer', active: true }, ...settings });
+    assert.equal(await auth.currentAccess(), null);
+    await assert.rejects(auth.requireRole('developer'), /redirect:\/login/);
+  }
+  const allowed = authModule({ member: { role: 'developer', active: true } });
+  assert.equal((await allowed.currentAccess()).role, 'developer');
+  assert.deepEqual(allowed.rpcCalls, ['check_workspace_session', 'check_mfa_approval']);
+});
+
+test('AAL2 cannot bypass administrator factor approval', async () => {
+  for (const settings of [{ factorApproved: false }, { approvalError: Error('unavailable') }]) {
+    const auth = authModule({ member: { role: 'developer', active: true }, ...settings });
+    assert.equal(await auth.currentAccess(), null);
+    await assert.rejects(auth.requireRole('developer'), /redirect:\/login/);
+  }
+});
+
+test('AAL1 can reach MFA after a valid session check without factor approval', async () => {
+  const auth = authModule({ member: { role: 'developer', active: true }, aal: 'aal1' });
+  const access = await auth.currentAccess();
+  assert.equal(access.mfaVerified, false);
+  assert.deepEqual(auth.rpcCalls, ['check_workspace_session']);
+  await assert.rejects(auth.requireRole('developer'), { message: 'redirect:/mfa/' });
 });

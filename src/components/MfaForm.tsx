@@ -10,20 +10,25 @@ export default function MfaForm({ factors, hasOtherFactor }: { factors: string[]
   const [state, verify, pending] = useActionState(verifyAuthenticator, { error: "" });
   const [working, startTransition] = useTransition();
   const [factorId, setFactorId] = useState(factors[0] ?? "");
+  const [bootstrapToken, setBootstrapToken] = useState("");
   const [error, setError] = useState("");
   return (
     <main className="login-form-side" style={{ minHeight: "85vh" }}>
       <section className="login-form-wrap">
         <h1>Verify your identity</h1>
         <p>Use an authenticator app to complete sign-in. A password alone cannot open a workspace.</p>
-        <p>Your app generates codes on your device; no email or text message is needed. Set up your own authenticator and never share its setup key or codes.</p>
-        {!factorId && !hasOtherFactor && <button className="primary-button login-button" disabled={working} onClick={() => startTransition(async () => {
-          try {
-            const result = await enrollAuthenticator();
-            setEnrollment(result);
-            if (result.factorId) setFactorId(result.factorId);
-          } catch { setError("Unable to set up your authenticator. Please try again."); }
-        })}>{working ? "Preparing…" : "Set up authenticator"}</button>}
+        <p>Your app generates codes on your device; no email or text message is needed. First-time setup requires a single-use token from your administrator after they verify your identity. Never share your setup key or codes.</p>
+        {!factorId && !hasOtherFactor && <div>
+          <label>Administrator setup token<input type="password" name="bootstrapToken" value={bootstrapToken} onChange={e => setBootstrapToken(e.target.value)} autoComplete="off" spellCheck={false} minLength={64} maxLength={64} pattern="[a-f0-9]{64}" required disabled={working} /></label>
+          <button className="primary-button login-button" disabled={working || !/^[a-f0-9]{64}$/.test(bootstrapToken)} onClick={() => startTransition(async () => {
+            try {
+              const result = await enrollAuthenticator(bootstrapToken);
+              setEnrollment(result);
+              if (result.factorId) setFactorId(result.factorId);
+              setBootstrapToken("");
+            } catch { setError("Unable to set up your authenticator. Please try again."); }
+          })}>{working ? "Preparing…" : "Set up authenticator"}</button>
+        </div>}
         {!factorId && hasOtherFactor && <p role="alert">Contact your administrator to use a supported TOTP authenticator. Your existing factor has not been removed.</p>}
         {enrollment.qr && <div>
           <p>Scan this code with your authenticator app. Keep the setup key private.</p>

@@ -41,7 +41,7 @@ const denied = {
 
 function formatError(err: unknown, defaultMessage = 'Unable to complete this operation. Check your access or contact the administrator.'): string {
   if (!err) return defaultMessage;
-  const msg = err instanceof Error ? err.message : typeof err === 'object' && err !== null && 'message' in err ? String((err as any).message) : String(err);
+  const msg = err instanceof Error ? err.message : typeof err === 'object' && err !== null && 'message' in err ? String((err as { message: unknown }).message) : String(err);
   if (!msg || msg === '{}' || msg === '[object Object]') return defaultMessage;
   if (msg.includes('vault_private') || msg.includes('relation') || msg.includes('column') || msg.includes('table') || msg.includes('SQL')) {
     return 'Database error: database operation failed. Check permissions.';

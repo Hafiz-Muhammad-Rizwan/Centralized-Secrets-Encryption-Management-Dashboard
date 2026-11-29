@@ -1,10 +1,13 @@
 # Enable real password login
 
 > **Current authentication flow:** Workspace login uses Supabase email/password
-> plus native Supabase TOTP (AAL2). No administrator enrollment token is needed
-> for workspace access. The optional server-side vault migration still adds its
-> own factor-approval, session and encryption controls; see
-> `VAULT_OPERATIONS.md` and `REMEDIATION_SUMMARY.md` for that extended rollout.
+> plus native Supabase TOTP (AAL2). The security migration is mandatory for every
+> protected request: session ID, authentication time and revocation are checked,
+> and AAL2 access requires an administrator-approved factor. First-factor
+> enrollment requires an identity-verified, single-use administrator bootstrap
+> token. If `202611080003_module_backend.sql` was applied, run
+> `202611290001_authorization_remediation.sql` and complete the review/restoration
+> procedure in `VAULT_OPERATIONS.md` before restoring access.
 
 
 
@@ -13,18 +16,22 @@ roles are real; the role dashboards still contain sample data.
 
 ## 1. Vercel environment variables
 
-Keep the two variables you already added, scoped to Production:
+Keep these variables, scoped to Production:
 
 | Name | Value |
 | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | `https://YOUR_PROJECT.supabase.co` |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Your project's `sb_publishable_...` key |
+| `APP_ORIGIN` | Exact canonical origin, e.g. `https://your-app.vercel.app`; no path/query |
 
 No project ID, database password or service-role/secret key is needed by this app.
 It calls Supabase only from the server, using the signed-in user's session and
 Row Level Security. Never put privileged keys in a `NEXT_PUBLIC_` variable.
+`APP_ORIGIN` is mandatory for authenticated API mutation CSRF checks; missing or
+unsafe configuration fails closed.
 
-For local development put the same two variables in an ignored `.env.local` file.
+For local development put the same variables in an ignored `.env.local` file,
+using `http://localhost:3000` for `APP_ORIGIN`.
 Production and previews should use separate projects if preview code is untrusted.
 No secrets or working account credentials are committed to this repository.
 
@@ -39,13 +46,22 @@ The table has RLS enabled. Authenticated users can read only their own assignmen
 they cannot insert, modify, activate or delete assignments. Anonymous users have
 no table access. User-editable `user_metadata` is never trusted for roles.
 
+The role table alone is not sufficient for the current authorization guard. Apply
+`202611070002_vault_security.sql`, `202611080003_module_backend.sql`, and then
+`202611290001_authorization_remediation.sql` in that order. The correction is
+mandatory after `202611080003`: it intentionally deactivates every membership,
+clears factor approvals/bootstrap tokens, revokes observed sessions, expires
+grants and sets an account-wide authentication cutoff. Follow the restoration
+procedure in `VAULT_OPERATIONS.md`; do not bulk-restore access without review.
+
 ## 3. Create each login account
 
 In Supabase **Authentication → Users → Add user → Create new user**, create an
 account using that person's email address and a unique strong password. For this
 administrator-provisioned password flow, confirm the account using the dashboard's
 confirmation option. Share the password securely with its owner, not through Git
-or this chat. No email verification/callback or password-reset UI is implemented yet.
+or this chat. Password recovery is available at `/account/recover/` after the
+security migration and email-provider configuration are complete.
 
 Under Authentication settings, keep email/password sign-in enabled and disable
 new public user signups for this administrator-managed application. A self-created
@@ -122,11 +138,12 @@ and checks membership. Auth responses are not shared-cacheable. Server Actions
 provide framework origin checks; no custom cross-origin login endpoint exists.
 
 Sign-out revokes the current Supabase refresh session and clears its cookies;
-other devices are intentionally unaffected. Supabase access-token revocation
-semantics still apply: a copied access token may remain valid until expiry. Do
-not describe this as instant revocation of all stolen tokens. TOTP MFA is required
-for workspace access. Enterprise session controls, CAPTCHA and vault encryption
-remain outside this implementation.
+other devices are intentionally unaffected by that action. Supabase access-token
+revocation semantics still apply: a copied access token may remain valid until
+expiry for unrelated services. This application and its database reject revoked
+or stale app sessions independently. TOTP MFA with an approved factor is required
+for workspace access. CAPTCHA/WAF and production vault enablement remain operator
+work.
 
 ## Validation limits
 
@@ -139,7 +156,8 @@ project, this migration and actual accounts; they have not been claimed as teste
 ### Local verification completed
 
 - `npm run build`: passed with all application routes dynamically rendered.
-- `npm run test:security`: 18 tests passed (including retained demo regression tests).
+- `npm run test:security`: 76 tests passed on 2026-11-29 (including retained demo and risk-methodology regression tests).
+- `npm run risk:check` and `npm run risk:report`: passed; 13 risks, 16 STRIDE threats and 18 controls validated. `npm run risk:release` correctly returned exit code 2 with **NO-GO** and 12 unresolved gates.
 - Application/scripts/tests/config ESLint and `git diff --check`: passed.
 - Production server: all five workspace URLs redirected anonymous requests to
   login; `/` redirected to login; email/password form returned HTTP 200 with
@@ -158,28 +176,38 @@ apply. Each account needs its own authenticator; do not share a code per role.
 A fixed second password is not MFA because both credentials are knowledge factors
 ([NIST explanation](https://www.nist.gov/blogs/cybersecurity-insights/back-basics-whats-multi-factor-authentication-and-why-should-i-care)).
 
-The latest review requires **AAL2** for every workspace. Password sign-in now takes
-users to `/mfa/`; users without a factor click **Set up authenticator**, scan the
-QR code in their authenticator app and verify its six-digit code. Existing TOTP
-users enter their code. After verification they reach their assigned workspace.
-The header now shows the verified account email instead of fictional sample names.
+The latest review requires **AAL2 with an administrator-approved TOTP factor** for
+every workspace. Password sign-in takes users to `/mfa/`. A user without a factor
+must first have their identity verified by an administrator, an active membership
+restored/assigned, and a bootstrap token issued with
+[`supabase/admin/issue_bootstrap_token.sql`](supabase/admin/issue_bootstrap_token.sql).
+Deliver that token privately. It is hashed at rest, expires after 30 minutes, is
+bound to the enrollment session and is single use. The user enters it at `/mfa/`,
+scans the QR code and verifies the six-digit code. The server authorizes the token
+before provider enrollment and registers the new factor immediately; a direct
+Supabase factor enrollment without this approval cannot open the workspace.
 
-This is the standard Supabase TOTP flow: no administrator-issued enrollment token
-or approval RPC is needed for workspace login. The separate vault migration keeps
-its optional factor-approval controls for encrypted-vault access. Before deploying,
-confirm in Supabase Authentication that TOTP enrollment and verification are
-enabled. Keep the two Supabase environment variables and the membership table.
-Test with a designated account first, including enrollment, returning-user login,
-wrong code, wrong-role URL, sign-out and an inactive membership. Coordinate the MFA
-change with existing users; do not deploy without a recovery owner available.
+Existing verified factors also require explicit approval after the corrective
+migration. Do not blindly re-approve factors created while `202611080003` was
+active. Review memberships and factor ownership, approve only legitimate factors,
+and require a fresh sign-in/MFA session because the containment cutoff rejects old
+authentication times. Users with a reviewed existing factor enter its code at
+`/mfa/`; users without one use the administrator-token flow above.
+
+Before deploying, confirm in Supabase Authentication that TOTP enrollment and
+verification are enabled and configure the complete migration sequence. Test with
+a designated account first, including token issuance, enrollment, returning-user
+login, a direct-provider unapproved-factor denial, wrong code, wrong-role URL,
+sign-out and an inactive membership. Coordinate the MFA change with existing users;
+do not deploy without a recovery owner available. If cleanup or provider enrollment
+fails after token authorization, issue a fresh token rather than replaying it.
 
 The app cannot remove a verified authenticator with only a password. If a user
 loses their device, an administrator must verify their identity outside this app
 before recovering their factor through Supabase's administrative facilities. Do
 not delete other users' factors or disable verification merely to bypass errors.
-Only the enrolling owner's *unverified* TOTP attempts can be replaced by the setup
-action. Administrators should pre-provision/verify identity carefully: stolen
-passwords before first enrollment remain a bootstrap risk.
+Only the enrolling owner's *unverified* TOTP attempts can be replaced, and only
+after a valid administrator bootstrap token is authorized.
 
 ### Shared rate limiting (recommended before wider access)
 
