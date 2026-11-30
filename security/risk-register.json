@@ -171,15 +171,16 @@
     {"id": "C-12", "name": "Pinned Actions, CODEOWNERS, Dependabot, audit and SBOM", "verification_status": "partial", "evidence": [{"type": "code", "path": ".github/workflows/security-ci.yml"}, {"type": "document", "path": ".github/CODEOWNERS"}]},
     {"id": "C-13", "name": "Environment-held root-key rotation and restore runbook", "verification_status": "operational_pending", "evidence": [{"type": "code", "path": "src/lib/vault/key.ts"}, {"type": "document", "path": "VAULT_OPERATIONS.md"}]},
     {"id": "C-14", "name": "Password change, recovery, session inventory and global sign-out", "verification_status": "local_verified", "evidence": [{"type": "code", "path": "src/app/account/actions.ts"}, {"type": "test", "path": "tests/account.test.mjs"}]},
-    {"id": "C-15", "name": "Persistent demo labels and current, bounded security claims", "verification_status": "local_verified", "evidence": [{"type": "code", "path": "src/components/DemoNotice.tsx"}, {"type": "document", "path": "REMEDIATION_SUMMARY.md"}]},
+    {"id": "C-15", "name": "Persistent demo labels and current, bounded security claims", "verification_status": "local_verified", "evidence": [{"type": "code", "path": "src/components/DemoNotice.tsx"}, {"type": "test", "path": "tests/components/AccessWorkflowPages.test.tsx"}, {"type": "document", "path": "REMEDIATION_SUMMARY.md"}]},
     {"id": "C-16", "name": "Manual legacy Pages retirement workflow", "verification_status": "operational_pending", "evidence": [{"type": "code", "path": ".github/workflows/deploy-pages.yml"}, {"type": "document", "path": "README.md"}]},
     {"id": "C-17", "name": "Bounded Redis outage fallback and degradation telemetry", "verification_status": "local_verified", "evidence": [{"type": "code", "path": "src/lib/security/rate-limit.ts"}, {"type": "test", "path": "tests/hardening.test.mjs"}]},
-    {"id": "C-18", "name": "Real vault disabled until explicit security and storage flags", "verification_status": "local_verified", "evidence": [{"type": "code", "path": "src/lib/auth/access.ts"}, {"type": "document", "path": "VAULT_OPERATIONS.md"}]}
+    {"id": "C-18", "name": "Real vault disabled until explicit security and storage flags", "verification_status": "local_verified", "evidence": [{"type": "code", "path": "src/lib/auth/access.ts"}, {"type": "document", "path": "VAULT_OPERATIONS.md"}]},
+    {"id": "C-19", "name": "Durable owner-reviewed access requests and expiring grants", "verification_status": "local_verified", "evidence": [{"type": "code", "path": "src/lib/vault/access-requests.ts"}, {"type": "code", "path": "supabase/migrations/202611290003_access_requests.sql"}, {"type": "test", "path": "tests/access-requests.test.mjs"}, {"type": "test", "path": "tests/components/AccessWorkflowPages.test.tsx"}, {"type": "test", "path": "tests/sql/vault-security.sql"}]}
   ],
   "stride": [
     {"id": "T-01", "category": "Spoofing", "element": "First-factor MFA enrollment", "boundary": "Password-authenticated browser to Supabase Auth", "scenario": "A stolen password is used to enroll an attacker-controlled first TOTP factor.", "risk_ids": ["V-02", "V-03"], "control_ids": ["C-03"], "verification": "Bootstrap token must be authorized before provider enrollment; direct-provider approval remains denied."},
     {"id": "T-02", "category": "Spoofing", "element": "Session replay", "boundary": "Copied JWT to application/database", "scenario": "A stolen or stale access token is replayed with a forged or unseen session ID.", "risk_ids": ["V-03", "V-05"], "control_ids": ["C-02", "C-14"], "verification": "Missing claims, revoked sessions and stale authentication times deny access."},
-    {"id": "T-03", "category": "Elevation of privilege", "element": "Direct PostgreSQL RPC", "boundary": "Authenticated client to security-definer function", "scenario": "A user calls a vault RPC directly to bypass page or UI role checks.", "risk_ids": ["V-02", "V-05", "V-06"], "control_ids": ["C-02", "C-03", "C-04", "C-06"], "verification": "SQL tests exercise AAL1, unapproved factors, foreign owners and inactive members."},
+    {"id": "T-03", "category": "Elevation of privilege", "element": "Direct PostgreSQL RPC", "boundary": "Authenticated client to security-definer function", "scenario": "A user calls a vault or access-request RPC directly to bypass page or UI role checks.", "risk_ids": ["V-02", "V-05", "V-06"], "control_ids": ["C-02", "C-03", "C-04", "C-06", "C-19"], "verification": "SQL tests exercise AAL1, unapproved factors, foreign owners, inactive members and unauthorized request review/decision."},
     {"id": "T-04", "category": "Tampering", "element": "MFA factor lifecycle", "boundary": "Client-supplied factor ID to Supabase Auth", "scenario": "A user submits another user's factor ID or removes a verified factor using only a password.", "risk_ids": ["V-02", "V-05"], "control_ids": ["C-01", "C-03"], "verification": "Foreign factors, verified-factor replacement and failed registration are covered by Node tests."},
     {"id": "T-05", "category": "Tampering", "element": "Mutating Route Handlers", "boundary": "Cross-origin browser to application API", "scenario": "A malicious site causes the victim's browser to provision, rotate or delete a secret.", "risk_ids": ["V-06", "V-12"], "control_ids": ["C-04", "C-10", "C-11"], "verification": "Origin, Fetch Metadata and Content-Type are checked before vault logic."},
     {"id": "T-06", "category": "Information disclosure", "element": "Secret reveal", "boundary": "Authorized user browser to encrypted vault", "scenario": "A foreign user obtains ciphertext, guesses a record ID or abuses an expired grant to read a secret.", "risk_ids": ["V-06"], "control_ids": ["C-04", "C-05", "C-06", "C-07"], "verification": "Owner/grant checks, envelope authentication and audit-before-return are tested."},
@@ -293,7 +294,7 @@
     {
       "id": "V-06",
       "title": "Real vault custody requires independent assurance and operational rollout",
-      "description": "Server-side envelope encryption, owner/grant checks, RLS, versioning and transactional audit are implemented and rollout-disabled, but dual approval, provider automation and independent penetration testing are absent.",
+      "description": "Server-side envelope encryption, owner/grant checks, durable owner-reviewed access requests, RLS, versioning and transactional audit are implemented and rollout-disabled, but dual approval, provider automation and independent penetration testing are absent.",
       "status": "partial",
       "treatment": "mitigate",
       "owner": "Vault/Backend",
@@ -301,7 +302,7 @@
       "confidence": "medium",
       "asset_ids": ["A-01", "A-02", "A-05"],
       "threat_ids": ["T-03", "T-05", "T-06", "T-07", "T-14"],
-      "control_ids": ["C-04", "C-05", "C-06", "C-07", "C-10", "C-18"],
+      "control_ids": ["C-04", "C-05", "C-06", "C-07", "C-10", "C-18", "C-19"],
       "inherent_wses": {"impact": 9, "exploitability": 7, "exposure": 9, "control": 1},
       "wses": {"impact": 9, "exploitability": 3, "exposure": 3, "control": 7},
       "fmea": {"failure_mode": "Unauthorized access, disclosure or corruption of real secrets", "effect": "Severe confidentiality and integrity loss", "cause": "Authorization defect, key compromise, client copy or untested rollout", "severity": 10, "occurrence": 4, "detection": 7, "action_priority": "P0", "recommended_action": "Keep vault disabled, complete live recovery/key drills and independent testing before real-secret use."},
@@ -369,8 +370,8 @@
     {
       "id": "V-10",
       "title": "Security claims must remain accurate through live rollout",
-      "description": "Demo labels and current documentation have been corrected locally, but production UI review and operational rollout must not reintroduce simulated assurance or omit limitations.",
-      "status": "implemented",
+      "description": "Demo labels and current documentation have been corrected locally, and the exhaustive static action audit and workflow component tests found no current toast-only success control, but authenticated production UI review remains incomplete.",
+      "status": "partial",
       "treatment": "mitigate",
       "owner": "Product/Security",
       "due_date": "2027-01-15",
@@ -381,9 +382,9 @@
       "inherent_wses": {"impact": 6, "exploitability": 8, "exposure": 8, "control": 5},
       "wses": {"impact": 6, "exploitability": 2, "exposure": 8, "control": 8},
       "fmea": {"failure_mode": "User or operator relies on a false security claim", "effect": "Real secrets are entered or release gates are skipped", "cause": "Simulated dashboard language or stale documentation", "severity": 6, "occurrence": 2, "detection": 3, "action_priority": "P1", "recommended_action": "Repeat UI and documentation review after every security or rollout change."},
-      "residual_risk": "Local source and documentation review pass; the live UI remains a release-review item.",
-      "next_action": "Include a claims review in the production rollout checklist.",
-      "evidence": [{"type": "code", "path": "src/components/DemoNotice.tsx"}, {"type": "document", "path": "REMEDIATION_SUMMARY.md"}]
+      "residual_risk": "The local action audit and documentation reconciliation are complete, but no authenticated production claims review or live workflow demonstration has occurred.",
+      "next_action": "Repeat the UI, action and documentation review against the configured production deployment and retain authenticated browser evidence before marking RG-11 passed.",
+      "evidence": [{"type": "code", "path": "src/components/DemoNotice.tsx"}, {"type": "test", "path": "tests/components/AccessWorkflowPages.test.tsx"}, {"type": "document", "path": "REMEDIATION_SUMMARY.md"}]
     },
     {
       "id": "V-11",
@@ -454,7 +455,7 @@
     {"id": "RG-08", "name": "Legacy public exposure retired and history scanned", "risk_ids": ["V-07"], "owner": "Repo/DevOps", "status": "pending", "acceptance_allowed": false, "requirement": "Legacy URLs are gone/redirected, current/history scans are reviewed and confirmed exposures are rotated.", "evidence": [{"type": "code", "path": ".github/workflows/deploy-pages.yml"}]},
     {"id": "RG-09", "name": "Supply-chain and provider administration verified", "risk_ids": ["V-08"], "owner": "DevOps", "status": "pending", "acceptance_allowed": false, "requirement": "Required reviews, branch protection, secret scanning, provenance and provider administrator MFA are evidenced.", "evidence": [{"type": "code", "path": ".github/workflows/security-ci.yml"}]},
     {"id": "RG-10", "name": "Backup, restore, RTO/RPO and outage plan exercised", "risk_ids": ["V-09"], "owner": "Platform", "status": "pending", "acceptance_allowed": false, "requirement": "A restore drill meets approved objectives and provider failure/communication procedures are tested.", "evidence": [{"type": "document", "path": "VAULT_OPERATIONS.md"}]},
-    {"id": "RG-11", "name": "Current UI and documentation claims reviewed", "risk_ids": ["V-10", "V-12", "V-13"], "owner": "Product/Security", "status": "passed", "acceptance_allowed": false, "requirement": "Local source/documentation review finds demo labels and limitations accurate; repeat after production rollout.", "evidence": [{"type": "code", "path": "src/components/DemoNotice.tsx"}, {"type": "document", "path": "REMEDIATION_SUMMARY.md"}]},
+    {"id": "RG-11", "name": "Current UI and documentation claims reviewed", "risk_ids": ["V-10", "V-12", "V-13"], "owner": "Product/Security", "status": "pending", "acceptance_allowed": false, "requirement": "Exhaustive local control and documentation review finds durable operations, clear simulation labels and accurate limitations; repeat after production rollout.", "evidence": [{"type": "code", "path": "src/components/DemoNotice.tsx"}, {"type": "test", "path": "tests/components/AccessWorkflowPages.test.tsx"}, {"type": "document", "path": "REMEDIATION_SUMMARY.md"}]},
     {"id": "RG-12", "name": "Production headers, TLS and CSP reporting verified", "risk_ids": ["V-12", "V-13"], "owner": "Platform", "status": "pending", "acceptance_allowed": false, "requirement": "Custom-domain HTTP/TLS checks and CSP report delivery/alerting pass in production-like configuration.", "evidence": [{"type": "document", "path": "REMEDIATION_SUMMARY.md"}]},
     {"id": "RG-13", "name": "Named organizational risk approval recorded", "risk_ids": ["V-01", "V-02", "V-03", "V-04", "V-05", "V-06", "V-07", "V-08", "V-09", "V-10", "V-11", "V-12", "V-13"], "owner": "Executive/Security", "status": "pending", "acceptance_allowed": false, "requirement": "A named accountable approver reviews the register, residual risks, evidence and remaining gates and records the decision.", "evidence": [{"type": "document", "path": "security/RISK_METHODOLOGY.md"}]}
   ]

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   ArrowRight,
   Check,
@@ -24,6 +24,13 @@ import { SecretRecord } from "./secretsStore";
 import { provisionSecret, getRecentProvisions } from "@/app/provision-secret/actions";
 import { checkPasswordStrength } from "@/lib/security/password_strength_helper";
 import {
+  isDemoCredential,
+  MAX_SECRET_VALUE_BYTES,
+  SECRET_TYPES,
+  secretByteLength,
+  type SecretType,
+} from "@/lib/security/secret-input";
+import {
   validateFileSelection,
   ALLOWED_SECRET_EXTENSIONS,
   MAX_FILE_SIZE_BYTES,
@@ -44,8 +51,8 @@ export default function SecretProvisioningModule({
   // Form State
   const [name, setName] = useState("");
   const [env, setEnv] = useState<"PROD" | "STAGING" | "DEV">("PROD");
-  const [type, setType] = useState("API Key");
-  const [value, setValue] = useState("DEMO_ONLY_NOT_A_CREDENTIAL");
+  const [type, setType] = useState<SecretType>("API Key");
+  const [value, setValue] = useState("");
   const [rotationPolicy, setRotationPolicy] = useState("30 Days");
   const [service, setService] = useState("");
 
@@ -54,6 +61,9 @@ export default function SecretProvisioningModule({
   const [fileValidation, setFileValidation] = useState<FileValidationResult | null>(null);
   const [fileError, setFileError] = useState<string>("");
   const [fileSuccess, setFileSuccess] = useState<string>("");
+  const [readingFile, setReadingFile] = useState(false);
+  const fileReadVersion = useRef(0);
+  const activeReader = useRef<FileReader | null>(null);
 
   // UI state
   const [showPassword, setShowPassword] = useState(false);
@@ -61,7 +71,6 @@ export default function SecretProvisioningModule({
   const [serverError, setServerError] = useState<string>("");
   const [recentlyProvisioned, setRecentlyProvisioned] = useState<SecretRecord | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [showRecentValue, setShowRecentValue] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Activity 6 Task 2: Backend stored data retrieval
@@ -105,6 +114,11 @@ export default function SecretProvisioningModule({
     };
   }, [reloadToken]);
 
+  useEffect(() => () => {
+    fileReadVersion.current += 1;
+    activeReader.current?.abort();
+  }, []);
+
   const loadRecentSecrets = () => {
     setLoadingRecent(true);
     setReloadToken((v) => v + 1);
@@ -147,7 +161,12 @@ export default function SecretProvisioningModule({
 
   // Task 3: Handle Secure File Selection & Validation
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    const version = ++fileReadVersion.current;
+    activeReader.current?.abort();
+    activeReader.current = null;
+    setReadingFile(false);
     setFileError("");
     setFileSuccess("");
     setFileValidation(null);
@@ -162,40 +181,72 @@ export default function SecretProvisioningModule({
     if (!result.valid) {
       setFileError(result.error || "File validation failed.");
       setSelectedFile(null);
-      e.target.value = ""; // Reject & clear selection
+      input.value = "";
       return;
     }
 
-    // File passed client-side validation
     setSelectedFile(file);
     setFileValidation(result);
-    setFileSuccess(
-      `File validated successfully! Permitted type (${result.fileDetails?.extension}) and size (${result.fileDetails?.formattedSize}) verified.`
-    );
+    setFileSuccess("File validated; importing content…");
+    setReadingFile(true);
 
-    // Safely read file text to populate payload
     const reader = new FileReader();
+    activeReader.current = reader;
     reader.onload = (event) => {
+      if (version !== fileReadVersion.current) return;
       const content = event.target?.result;
-      if (typeof content === "string") {
-        const sanitizedContent = content.trim();
-        if (sanitizedContent.length > 0) {
-          setValue(sanitizedContent.slice(0, 4096));
-          if (!name) {
-            const baseName = file.name.replace(/\.[^/.]+$/, "").toLowerCase().replace(/[^a-z0-9-_]/g, "-");
-            setName(baseName.slice(0, 50));
-          }
-          if (!service) {
-            setService("Imported Config Workload");
-          }
-        }
+      if (typeof content !== "string") {
+        setFileError("The selected file could not be read as text.");
+        setSelectedFile(null);
+        setFileValidation(null);
+        input.value = "";
+        return;
       }
+      const sanitizedContent = content.trim();
+      if (!sanitizedContent) {
+        setFileError("The selected file contains no usable text.");
+        setSelectedFile(null);
+        setFileValidation(null);
+        input.value = "";
+        return;
+      }
+      if (secretByteLength(sanitizedContent) > MAX_SECRET_VALUE_BYTES) {
+        setFileError(`Imported content exceeds the ${MAX_SECRET_VALUE_BYTES.toLocaleString("en-US")}-byte secret payload limit. Nothing was imported.`);
+        setSelectedFile(null);
+        setFileValidation(null);
+        input.value = "";
+        return;
+      }
+      setValue(sanitizedContent);
+      if (!name) {
+        const baseName = file.name.replace(/\.[^/.]+$/, "").toLowerCase().replace(/[^a-z0-9-_]/g, "-");
+        setName(baseName.slice(0, 50));
+      }
+      if (!service) setService("Imported Config Workload");
+      setFileError("");
+      setFileSuccess("File validated and imported. Review the payload before provisioning.");
+    };
+    reader.onerror = () => {
+      if (version !== fileReadVersion.current) return;
+      setFileError("The selected file could not be read. Choose it again.");
+      setSelectedFile(null);
+      setFileValidation(null);
+      input.value = "";
+    };
+    reader.onloadend = () => {
+      if (version !== fileReadVersion.current) return;
+      setReadingFile(false);
+      activeReader.current = null;
     };
     reader.readAsText(file);
   };
 
   // Simulated File Testing Helpers for Demonstration (Task 3)
   const handleSimulateFileTest = (scenario: "valid" | "invalid_ext" | "oversized") => {
+    fileReadVersion.current += 1;
+    activeReader.current?.abort();
+    activeReader.current = null;
+    setReadingFile(false);
     setFileError("");
     setFileSuccess("");
 
@@ -235,13 +286,17 @@ export default function SecretProvisioningModule({
     setName("xss-test-record");
     setService(`Audit-${vector}`);
     setValue(vector);
-    setXssTestMessage(`Injected test vector: "${vector}". Check below to verify that input validation and sanitization prevent executable script injection.`);
+    setXssTestMessage(`Injected test vector: "${vector}". React renders this local test value as text; this is not a browser-wide XSS certification.`);
   };
 
   // Task 1: Secure Input Validation & Submission
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+    if (readingFile) {
+      setServerError("Wait for the selected file to finish importing before submitting.");
+      return;
+    }
     const newErrors: string[] = [];
 
     // 1. Mandatory & Bounds Check: Secret Identifier
@@ -259,10 +314,12 @@ export default function SecretProvisioningModule({
     const trimmedValue = value.trim();
     if (!trimmedValue) {
       newErrors.push("Secret Payload is mandatory and cannot be empty.");
+    } else if (isDemoCredential(trimmedValue)) {
+      newErrors.push("The demo placeholder is not a credential and cannot be provisioned.");
     } else if (trimmedValue.length < 8) {
       newErrors.push(`Secret Payload must be at least 8 characters long for security (current: ${trimmedValue.length}).`);
-    } else if (trimmedValue.length > 4096) {
-      newErrors.push(`Secret Payload cannot exceed 4096 characters (current: ${trimmedValue.length}).`);
+    } else if (secretByteLength(trimmedValue) > MAX_SECRET_VALUE_BYTES) {
+      newErrors.push(`Secret Payload cannot exceed ${MAX_SECRET_VALUE_BYTES.toLocaleString("en-US")} UTF-8 bytes (current: ${secretByteLength(trimmedValue)} bytes).`);
     }
 
     // 3. Mandatory & Bounds Check: Associated Service
@@ -322,9 +379,9 @@ export default function SecretProvisioningModule({
         accessCount: 0,
         rotationPolicy,
         algorithm: "AES-256-GCM envelope (server-side)",
-        fingerprint: "Stored server-side (not exposed)",
+        fingerprint: "Not returned by backend",
         maskedValue: "••••••••••••••••",
-        plainValue: trimmedValue,
+        plainValue: "",
         createdAt: new Date().toISOString(),
         isNew: true,
         version: result.data.version,
@@ -332,14 +389,17 @@ export default function SecretProvisioningModule({
 
       onSecretAdded(newSecret);
       setRecentlyProvisioned(newSecret);
-      setShowRecentValue(false);
       onTriggerToast(`Secret '${newSecret.name}' encrypted and stored in the database.`);
       loadRecentSecrets();
 
       // Reset inputs only after the backend confirms the insert.
       setName("");
-      setValue("DEMO_ONLY_NOT_A_CREDENTIAL");
+      setValue("");
       setService("");
+      fileReadVersion.current += 1;
+      activeReader.current?.abort();
+      activeReader.current = null;
+      setReadingFile(false);
       setSelectedFile(null);
       setFileValidation(null);
       setFileSuccess("");
@@ -352,8 +412,12 @@ export default function SecretProvisioningModule({
   };
 
   const handleReset = () => {
+    fileReadVersion.current += 1;
+    activeReader.current?.abort();
+    activeReader.current = null;
+    setReadingFile(false);
     setName("");
-    setValue("DEMO_ONLY_NOT_A_CREDENTIAL");
+    setValue("");
     setService("");
     setSelectedFile(null);
     setFileValidation(null);
@@ -384,7 +448,7 @@ export default function SecretProvisioningModule({
           Secure Secret Provisioning &amp; Key Management
         </h2>
         <p style={{ color: "var(--muted)", fontSize: "13.5px", maxWidth: "680px" }}>
-          Provision cryptographic secrets with strict validation (Task 1), XSS prevention (Task 2), secure file selection (Task 3), sensitive memory isolation (Task 4), and live password strength evaluation (Task 5). Submissions are server-validated, encrypted, and inserted into the PostgreSQL vault through a role-gated server action.
+          Provision cryptographic secrets with strict validation (Task 1), local React text rendering (Task 2), secure file selection (Task 3), sensitive memory isolation (Task 4), and live password strength evaluation (Task 5). Submissions are server-validated, encrypted, and inserted into the PostgreSQL vault through a role-gated server action.
         </p>
       </div>
 
@@ -447,7 +511,7 @@ export default function SecretProvisioningModule({
             color: "var(--text)",
           }}
         >
-          <strong>XSS Defense Test:</strong> {xssTestMessage}
+          <strong>Local Rendering Test:</strong> {xssTestMessage}
         </div>
       )}
 
@@ -505,16 +569,14 @@ export default function SecretProvisioningModule({
                 <div className="input-wrap" style={{ background: "rgba(255,255,255,0.88)", border: "1px solid var(--border-strong)", borderRadius: "var(--radius)", padding: "8px 12px" }}>
                   <select
                     value={type}
-                    onChange={(e) => setType(e.target.value)}
+                    onChange={(e) => setType(e.target.value as SecretType)}
                     style={{ width: "100%", background: "transparent", color: "var(--text)", fontSize: "13px" }}
                   >
-                    <option value="API Key" style={{ background: "#f8fbff" }}>API Key</option>
-                    <option value="DB Credential" style={{ background: "#f8fbff" }}>Database Credential</option>
-                    <option value="SSH Key" style={{ background: "#f8fbff" }}>SSH Key</option>
-                    <option value="TLS Certificate" style={{ background: "#f8fbff" }}>TLS Certificate</option>
-                    <option value="OAuth Token" style={{ background: "#f8fbff" }}>OAuth Token</option>
-                    <option value="Webhook Secret" style={{ background: "#f8fbff" }}>Webhook Secret</option>
-                    <option value="Password" style={{ background: "#f8fbff" }}>Service Password</option>
+                    {SECRET_TYPES.map((secretType) => (
+                      <option key={secretType} value={secretType} style={{ background: "#f8fbff" }}>
+                        {secretType === "DB Credential" ? "Database Credential" : secretType === "Password" ? "Service Password" : secretType}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </label>
@@ -553,7 +615,7 @@ export default function SecretProvisioningModule({
                   type={showPassword ? "text" : "password"}
                   placeholder="Enter secret payload or password (min 8 chars)"
                   value={value}
-                  maxLength={4096}
+                  maxLength={MAX_SECRET_VALUE_BYTES}
                   onChange={(e) => setValue(e.target.value)}
                   style={{ width: "100%", color: "var(--text)", fontSize: "13px", fontFamily: "monospace" }}
                 />
@@ -619,7 +681,7 @@ export default function SecretProvisioningModule({
 
             {/* Field 6: Rotation Policy */}
             <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "12.5px" }}>
-              <span style={{ color: "var(--text)", fontWeight: "600" }}>Auto-Rotation Policy *</span>
+              <span style={{ color: "var(--text)", fontWeight: "600" }}>Rotation Policy (metadata only) *</span>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "8px" }}>
                 {["30 Days", "60 Days", "90 Days", "180 Days"].map((pol) => (
                   <button
@@ -641,6 +703,9 @@ export default function SecretProvisioningModule({
                   </button>
                 ))}
               </div>
+              <span style={{ fontSize: "11px", color: "var(--muted)" }}>
+                Records the intended policy. No automatic scheduler or external-provider rotation is implemented.
+              </span>
             </label>
 
             {/* Form Actions */}
@@ -648,11 +713,11 @@ export default function SecretProvisioningModule({
               <button
                 type="submit"
                 className="primary-button"
-                disabled={submitting}
-                style={{ flex: 1, padding: "12px", display: "flex", justifyContent: "center", alignItems: "center", gap: "8px", fontWeight: "600", opacity: submitting ? 0.7 : 1 }}
+                disabled={submitting || readingFile}
+                style={{ flex: 1, padding: "12px", display: "flex", justifyContent: "center", alignItems: "center", gap: "8px", fontWeight: "600", opacity: submitting || readingFile ? 0.7 : 1 }}
               >
                 <LockKeyhole size={16} />
-                {submitting ? "Encrypting & storing…" : "Provision & Encrypt Secret"}
+                {readingFile ? "Importing file…" : submitting ? "Encrypting & storing…" : "Provision & Encrypt Secret"}
               </button>
               <button
                 type="button"
@@ -729,7 +794,7 @@ export default function SecretProvisioningModule({
             </div>
 
             <p style={{ fontSize: "12px", color: "var(--muted)", margin: "0 0 12px", lineHeight: "1.4" }}>
-              Upload configuration or key files. Permitted extensions: <code>.json, .env, .pem, .key, .txt</code>. Maximum size: <strong>50 KB</strong>.
+              Upload configuration or key files. Permitted extensions: <code>.json, .env, .pem, .key, .txt</code>. Maximum file size: <strong>50 KB</strong>; imported payload limit: <strong>{MAX_SECRET_VALUE_BYTES.toLocaleString("en-US")} UTF-8 bytes</strong>.
             </p>
 
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
@@ -859,33 +924,16 @@ export default function SecretProvisioningModule({
                   </button>
                 </div>
 
-                <div style={{ display: "flex", justifyContent: "space-between", background: "rgba(255,255,255,0.82)", padding: "8px 12px", borderRadius: "var(--radius)", alignItems: "center" }}>
-                  <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "200px" }}>
-                    <span style={{ color: "var(--dim)", fontSize: "10px", display: "block" }}>Fingerprint</span>
-                    <span style={{ fontFamily: "monospace", fontSize: "11px", color: "var(--muted)" }}>{recentlyProvisioned.fingerprint}</span>
-                  </div>
-                  <button
-                    onClick={() => handleCopy(recentlyProvisioned.fingerprint, "Fingerprint")}
-                    style={{ color: copiedField === "Fingerprint" ? "var(--emerald)" : "var(--muted)", display: "flex", alignItems: "center", gap: "4px", fontSize: "11px" }}
-                  >
-                    {copiedField === "Fingerprint" ? <Check size={14} /> : <Copy size={14} />}
-                    {copiedField === "Fingerprint" ? "Copied" : "Copy"}
-                  </button>
-                </div>
-
                 <div style={{ background: "rgba(255,255,255,0.82)", padding: "8px 12px", borderRadius: "var(--radius)" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
-                    <span style={{ color: "var(--dim)", fontSize: "10px" }}>Masked Payload (Task 4)</span>
-                    <button
-                      onClick={() => setShowRecentValue(!showRecentValue)}
-                      style={{ color: "var(--muted)", fontSize: "11px", display: "flex", alignItems: "center", gap: "4px" }}
-                    >
-                      {showRecentValue ? <EyeOff size={13} /> : <Eye size={13} />}
-                      {showRecentValue ? "Hide" : "Reveal"}
-                    </button>
+                    <span style={{ color: "var(--dim)", fontSize: "10px" }}>Protected Payload</span>
+                    <LockKeyhole size={13} style={{ color: "var(--muted)" }} />
                   </div>
-                  <span style={{ fontFamily: "monospace", fontSize: "12px", color: showRecentValue ? "var(--emerald)" : "var(--muted)", wordBreak: "break-all" }}>
-                    {showRecentValue ? recentlyProvisioned.plainValue : "••••••••••••••••••••"}
+                  <span style={{ fontFamily: "monospace", fontSize: "12px", color: "var(--muted)", wordBreak: "break-all" }}>
+                    ••••••••••••••••••••
+                  </span>
+                  <span style={{ fontSize: "10.5px", color: "var(--dim)", display: "block", marginTop: "4px" }}>
+                    Plaintext is not retained after provisioning. Reveal it from the Secrets Directory for up to 10 seconds.
                   </span>
                 </div>
               </div>

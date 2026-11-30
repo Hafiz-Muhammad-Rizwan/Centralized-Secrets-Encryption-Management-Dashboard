@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "vaultline. | Centralized Secrets & Encryption Management",
   description:
-    "Authenticated workspace with sample vault data.",
+    "Authenticated secrets workspace with database-backed vault modules and clearly labelled coursework simulations.",
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {

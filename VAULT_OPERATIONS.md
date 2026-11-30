@@ -18,11 +18,16 @@ not disable the base session or factor-approval checks.
    `202611080003` was active as legitimate without independent review.
 2. In a staging Supabase project, run the existing membership migration if not
    already applied, then `supabase/migrations/202611070002_vault_security.sql`,
-   `supabase/migrations/202611080003_module_backend.sql`, and finally
-   `supabase/migrations/202611290001_authorization_remediation.sql`. The second
-   vault migration adds the Activity 6 module metadata columns and RPCs. The final
-   migration corrects its authorization regression. Do not run the original
-   create-table migration twice, and do not edit an already-applied migration.
+   `supabase/migrations/202611080003_module_backend.sql`,
+   `supabase/migrations/202611290001_authorization_remediation.sql`,
+   `supabase/migrations/202611290002_quota_concurrency.sql`, and finally
+   `supabase/migrations/202611290003_access_requests.sql`. The second vault
+   migration adds the Activity 6 module metadata columns and RPCs. The correction
+   contains its authorization regression; the quota migration serializes
+   per-owner creation, and the access-request migration adds durable request,
+   review, decision, cancellation and grant-listing workflows. Do not run the
+   original create-table migration twice, and do not edit an already-applied
+   migration.
 3. Understand the correction before running it on a live project. It deactivates
    **all** memberships, clears **all** factor approvals and bootstrap tokens,
    revokes observed sessions, expires outstanding grants, and sets an
@@ -179,6 +184,16 @@ team-lead access to another owner's secrets; analysts see audit events but do no
 implicitly decrypt secrets. Lists are bounded to the latest 100 accessible records.
 Use appropriately scoped accounts rather than granting more than a user can review.
 This is a single-workspace model, not a multi-tenant organization service.
+
+Developers can request access to ciphertext-free workspace metadata, including
+name, environment and service. They can see only their own request history,
+cancel their own pending requests and list their active grants. A secret owner
+must durably record a review before approving or rejecting a request. Approval
+issues a grant through the existing vault grant path, cannot exceed the requested
+TTL and expires automatically. Request, review, decision and cancellation events
+are transactional; an audit-write failure rolls the operation back. This replaces
+toast-only review controls with real database operations, but remains a
+single-owner decision workflow rather than two-person approval.
 
 Creation/replacement/deletion/grants and read authorization insert audit events in
 the same PostgreSQL transaction. Failure to append blocks/rolls back the operation.

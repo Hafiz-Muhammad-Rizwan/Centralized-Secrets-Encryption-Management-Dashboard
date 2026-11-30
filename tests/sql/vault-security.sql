@@ -4,7 +4,7 @@ create function public.test_assert(ok boolean, label text) returns void language
 begin if ok is distinct from true then raise exception 'Assertion failed: %',label; end if; end $$;
 create function public.test_denied(statement text) returns void language plpgsql as $$
 begin
-  begin execute statement; exception when insufficient_privilege or raise_exception then return; end;
+  begin execute statement; exception when insufficient_privilege or raise_exception or unique_violation then return; end;
   raise exception 'Expected denial: %',statement;
 end $$;
 create function public.test_login(uid uuid, aal text, sid uuid) returns void language plpgsql as $$
@@ -57,6 +57,24 @@ select public.test_assert((select version=2 from public.vault_list_modules() whe
 select public.test_denied('select public.vault_rotate_module(''20000000-0000-0000-0000-000000000003'',1,''{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}''::jsonb)');
 select public.test_denied('select public.vault_create_module(''20000000-0000-0000-0000-000000000004'',''module-invalid'',''{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}''::jsonb,''API Key'',''QA'',''Billing Service'',''30 Days'')');
 select public.test_denied('select public.vault_create(''20000000-0000-0000-0000-000000000099'',''invalid'',''{"v":1,"plaintext":"not allowed"}''::jsonb)');
+-- Quota checks in both creation paths must share a per-owner transaction lock.
+reset role;
+select public.test_assert(pg_get_functiondef('public.vault_create(uuid,text,jsonb)'::regprocedure) like '%pg_advisory_xact_lock%','legacy creation serializes quota check');
+select public.test_assert(pg_get_functiondef('public.vault_create_module(uuid,text,jsonb,text,text,text,text)'::regprocedure) like '%pg_advisory_xact_lock%','module creation serializes quota check');
+insert into vault_private.secrets(id,owner_id,name,envelope)
+  select ('40000000-0000-0000-0000-' || lpad(n::text,12,'0'))::uuid,
+         '00000000-0000-0000-0000-000000000001','quota-fill-' || n,
+         '{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}'::jsonb
+    from generate_series(1,97) n;
+set role authenticated;
+select public.test_assert((select count(*)=99 from public.vault_list()),'quota fixture reaches ninety-nine records');
+select public.vault_create('40000000-0000-0000-0000-000000000100','quota-boundary','{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}'::jsonb);
+select public.test_denied('select public.vault_create(''40000000-0000-0000-0000-000000000101'',''quota-overflow'',''{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}''::jsonb)');
+select public.test_denied('select public.vault_create_module(''40000000-0000-0000-0000-000000000102'',''quota-overflow'',''{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}''::jsonb,''API Key'',''DEV'',''Billing Service'',''30 Days'')');
+reset role;
+delete from vault_private.secrets where id between '40000000-0000-0000-0000-000000000001'::uuid and '40000000-0000-0000-0000-000000000102'::uuid;
+delete from vault_private.events where object_id between '40000000-0000-0000-0000-000000000001'::uuid and '40000000-0000-0000-0000-000000000102'::uuid;
+set role authenticated;
 select public.test_assert(public.vault_read('20000000-0000-0000-0000-000000000001')->>'owner_id'='00000000-0000-0000-0000-000000000001','owner read');
 select public.vault_replace('20000000-0000-0000-0000-000000000001',1,'{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}'::jsonb);
 select public.test_denied('select public.vault_replace(''20000000-0000-0000-0000-000000000001'',1,''{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}''::jsonb)');
@@ -75,6 +93,120 @@ select public.test_assert((select count(*)=1 from public.vault_list()),'grantee 
 select public.test_assert(public.vault_read('20000000-0000-0000-0000-000000000001') is not null,'grantee read');
 select public.test_denied('select public.vault_create(''20000000-0000-0000-0000-000000000002'',''forbidden'',''{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}''::jsonb)');
 select public.test_denied('select public.vault_create_module(''20000000-0000-0000-0000-000000000005'',''module-forbidden'',''{"v":1,"keyId":"test-v1","wrappedKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","iv":"AAAAAAAAAAAAAAAA","tag":"AAAAAAAAAAAAAAAAAAAAAA==","ciphertext":"AA=="}''::jsonb,''API Key'',''DEV'',''Billing Service'',''30 Days'')');
+
+-- Durable access-request workflow: structure, role boundaries, review prerequisite,
+-- bounded approval TTL, grant issuance/expiry, rejection, cancellation and rollback.
+reset role;
+select public.test_assert((select relrowsecurity and relforcerowsecurity from pg_class where oid='vault_private.access_requests'::regclass),'access requests use forced RLS');
+select public.test_assert(not exists(select 1 from pg_policies where schemaname='vault_private' and tablename='access_requests'),'access requests expose no permissive RLS policies');
+select public.test_assert(not has_table_privilege('authenticated','vault_private.access_requests','SELECT'),'access request table is not directly readable');
+reset role;
+set role anon;
+select public.test_denied('select public.vault_list_requestable()');
+reset role;
+set role authenticated;
+select public.test_login('00000000-0000-0000-0000-000000000003','aal2','10000000-0000-0000-0000-000000000003');
+select public.test_assert((select count(*)=2 from public.vault_list_requestable()),'developer sees ciphertext-free requestable metadata');
+select public.test_assert((select has_active_grant from public.vault_list_requestable() where id='20000000-0000-0000-0000-000000000001'),'requestable metadata marks an active grant');
+select public.test_assert(not (select has_active_grant from public.vault_list_requestable() where id='20000000-0000-0000-0000-000000000003'),'requestable metadata marks an ungranted secret');
+select public.vault_create_access_request('20000000-0000-0000-0000-000000000003','PLAT-1842 debug webhook',60) as approve_request \gset
+select public.test_assert((select count(*)=1 from public.vault_list_access_requests() where id=:'approve_request' and status='pending'),'developer request is durable');
+select public.test_denied('select public.vault_create_access_request(''20000000-0000-0000-0000-000000000003'',''duplicate pending request'',60)');
+select public.test_denied('select public.vault_create_access_request(''20000000-0000-0000-0000-000000000003'',''tiny'',60)');
+select public.test_denied('select public.vault_create_access_request(''20000000-0000-0000-0000-000000000003'',''valid purpose'',15)');
+select public.test_denied(format('select public.vault_review_access_request(%L)', :'approve_request'));
+select public.test_denied(format('select public.vault_decide_access_request(%L,true,60,''note'')', :'approve_request'));
+
+select public.test_login('00000000-0000-0000-0000-000000000004','aal2','10000000-0000-0000-0000-000000000004');
+select public.test_assert((select count(*)=0 from public.vault_list_requestable()),'analyst has no requestable metadata');
+select public.test_assert((select count(*)=0 from public.vault_list_access_requests()),'analyst has no implicit request history');
+select public.test_denied('select public.vault_create_access_request(''20000000-0000-0000-0000-000000000003'',''analyst forbidden request'',60)');
+select public.test_denied(format('select public.vault_review_access_request(%L)', :'approve_request'));
+select public.test_denied(format('select public.vault_decide_access_request(%L,false,null,''note'')', :'approve_request'));
+
+select public.test_login('00000000-0000-0000-0000-000000000002','aal2','10000000-0000-0000-0000-000000000002');
+select public.test_assert((select count(*)=0 from public.vault_list_access_requests()),'foreign owner cannot list requests');
+select public.test_denied(format('select public.vault_review_access_request(%L)', :'approve_request'));
+select public.test_denied(format('select public.vault_decide_access_request(%L,true,60,''note'')', :'approve_request'));
+
+select public.test_login('00000000-0000-0000-0000-000000000001','aal2','10000000-0000-0000-0000-000000000001');
+select public.test_assert((select count(*)=1 from public.vault_list_access_requests()),'owner sees owned request');
+select public.test_denied(format('select public.vault_decide_access_request(%L,true,60,''unreviewed'')', :'approve_request'));
+select public.vault_review_access_request(:'approve_request');
+select public.test_assert((select reviewed_at is not null and reviewed_by='00000000-0000-0000-0000-000000000001' from public.vault_list_access_requests() where id=:'approve_request'),'owner review is durable');
+reset role;
+select public.test_assert(exists(select 1 from vault_private.events where object_id=:'approve_request' and event='access_request_reviewed'),'review writes an audit event');
+set role authenticated;
+select public.test_denied(format('select public.vault_review_access_request(%L)', :'approve_request'));
+select public.test_denied(format('select public.vault_decide_access_request(%L,true,240,''too long'')', :'approve_request'));
+select public.vault_decide_access_request(:'approve_request',true,30,'Approved for incident triage');
+reset role;
+select public.test_assert((select status='approved' and grant_expires_at>now() and grant_expires_at<=now()+interval '31 minutes' from vault_private.access_requests where id=:'approve_request'),'approval persists bounded grant expiry');
+select public.test_assert(exists(select 1 from vault_private.grants where secret_id='20000000-0000-0000-0000-000000000003' and user_id='00000000-0000-0000-0000-000000000003' and expires_at>now()),'approval issues an active grant');
+select public.test_assert(exists(select 1 from vault_private.events where object_id=:'approve_request' and event='access_request_approved'),'approval writes an audit event');
+set role authenticated;
+select public.test_denied(format('select public.vault_decide_access_request(%L,true,30,''repeat'')', :'approve_request'));
+
+select public.test_login('00000000-0000-0000-0000-000000000003','aal2','10000000-0000-0000-0000-000000000003');
+select public.test_assert((select count(*)=1 from public.vault_list_my_grants() where secret_id='20000000-0000-0000-0000-000000000003'),'developer sees issued active grant');
+select public.test_assert(public.vault_read('20000000-0000-0000-0000-000000000003') is not null,'issued grant authorizes read');
+reset role;
+update vault_private.grants set expires_at=now()-interval '1 minute'
+ where secret_id='20000000-0000-0000-0000-000000000003' and user_id='00000000-0000-0000-0000-000000000003';
+set role authenticated;
+select public.test_assert((select count(*)=0 from public.vault_list_my_grants() where secret_id='20000000-0000-0000-0000-000000000003'),'expired grant disappears from active leases');
+select public.test_denied('select public.vault_read(''20000000-0000-0000-0000-000000000003'')');
+
+select public.vault_create_access_request('20000000-0000-0000-0000-000000000003','PLAT-1843 rejection case',30) as reject_request \gset
+select public.test_login('00000000-0000-0000-0000-000000000001','aal2','10000000-0000-0000-0000-000000000001');
+select public.vault_review_access_request(:'reject_request');
+select public.test_denied(format('select public.vault_decide_access_request(%L,false,30,''invalid rejection ttl'')', :'reject_request'));
+select public.vault_decide_access_request(:'reject_request',false,null,'Access is not required');
+select public.test_assert((select status='rejected' and grant_expires_at is null and decision_note='Access is not required' from public.vault_list_access_requests() where id=:'reject_request'),'rejection persists without a grant');
+reset role;
+select public.test_assert(exists(select 1 from vault_private.events where object_id=:'reject_request' and event='access_request_rejected'),'rejection writes an audit event');
+set role authenticated;
+
+select public.test_login('00000000-0000-0000-0000-000000000003','aal2','10000000-0000-0000-0000-000000000003');
+select public.vault_create_access_request('20000000-0000-0000-0000-000000000003','PLAT-1844 cancellation case',240) as cancel_request \gset
+select public.vault_cancel_access_request(:'cancel_request');
+select public.test_assert((select status='cancelled' from public.vault_list_access_requests() where id=:'cancel_request'),'requester can cancel a pending request');
+reset role;
+select public.test_assert(exists(select 1 from vault_private.events where object_id=:'cancel_request' and event='access_request_cancelled'),'cancellation writes an audit event');
+set role authenticated;
+select public.test_denied(format('select public.vault_cancel_access_request(%L)', :'cancel_request'));
+select public.test_login('00000000-0000-0000-0000-000000000001','aal2','10000000-0000-0000-0000-000000000001');
+select public.test_denied(format('select public.vault_review_access_request(%L)', :'cancel_request'));
+
+select public.test_login('00000000-0000-0000-0000-000000000003','aal2','10000000-0000-0000-0000-000000000003');
+select public.vault_create_access_request('20000000-0000-0000-0000-000000000003','PLAT-1845 audit rollback',60) as rollback_request \gset
+select public.test_login('00000000-0000-0000-0000-000000000001','aal2','10000000-0000-0000-0000-000000000001');
+select public.vault_review_access_request(:'rollback_request');
+reset role;
+create function vault_private.test_access_audit_failure() returns trigger language plpgsql as $$
+begin
+  if NEW.event in ('access_requested','access_request_approved') then
+    raise exception 'test access audit unavailable';
+  end if;
+  return NEW;
+end $$;
+create trigger test_access_audit_failure before insert on vault_private.events
+  for each row execute function vault_private.test_access_audit_failure();
+set role authenticated;
+select public.test_login('00000000-0000-0000-0000-000000000003','aal2','10000000-0000-0000-0000-000000000003');
+select public.test_denied('select public.vault_create_access_request(''20000000-0000-0000-0000-000000000003'',''PLAT-1846 audit create rollback'',60)');
+reset role;
+select public.test_assert(not exists(select 1 from vault_private.access_requests where purpose='PLAT-1846 audit create rollback'),'request audit failure rolls back insertion');
+set role authenticated;
+select public.test_login('00000000-0000-0000-0000-000000000001','aal2','10000000-0000-0000-0000-000000000001');
+select public.test_denied(format('select public.vault_decide_access_request(%L,true,30,''audit rollback'')', :'rollback_request'));
+reset role;
+select public.test_assert((select status='pending' and grant_expires_at is null from vault_private.access_requests where id=:'rollback_request'),'approval audit failure rolls back request decision');
+select public.test_assert(not exists(select 1 from vault_private.grants where secret_id='20000000-0000-0000-0000-000000000003' and user_id='00000000-0000-0000-0000-000000000003' and expires_at>now()),'approval audit failure rolls back issued grant');
+drop trigger test_access_audit_failure on vault_private.events;
+set role authenticated;
+select public.test_login('00000000-0000-0000-0000-000000000003','aal2','10000000-0000-0000-0000-000000000003');
+select public.vault_cancel_access_request(:'rollback_request');
 reset role;
 update vault_private.grants set expires_at=now()-interval '1 minute';
 set role authenticated;
@@ -148,6 +280,7 @@ select public.test_login('00000000-0000-0000-0000-000000000006','aal2','10000000
 select set_config('request.jwt.claims',jsonb_set(auth.jwt(),'{amr}',jsonb_build_array(jsonb_build_object('method','password','timestamp',extract(epoch from now()-interval '10 minutes')::bigint)))::text,false);
 select public.test_assert(not public.check_workspace_session(),'reviewed membership cannot reuse a contained session');
 select public.test_login('00000000-0000-0000-0000-000000000006','aal2','10000000-0000-0000-0000-000000000007');
+select set_config('request.jwt.claims',jsonb_set(auth.jwt(),'{amr}',jsonb_build_array(jsonb_build_object('method','password','timestamp',extract(epoch from now()+interval '1 second')::bigint)))::text,false);
 select public.test_assert(public.check_workspace_session(),'fresh session allowed after reviewed restoration');
 select public.test_assert(public.check_mfa_approval(),'reviewed factor approved after restoration');
 reset role;

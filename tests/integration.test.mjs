@@ -5,6 +5,15 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import * as crypto from 'node:crypto';
 
+function loadSecretInput() {
+  const code = ts.transpileModule(readFileSync('src/lib/security/secret-input.ts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const context = { exports: {}, TextEncoder };
+  vm.runInNewContext(code, context);
+  return context.exports;
+}
+
 function loadModules(imports = {}) {
   const code = ts.transpileModule(readFileSync('src/lib/vault/modules.ts', 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -52,6 +61,7 @@ function mockDeps(overrides = {}) {
         unseal: overrides.unseal ?? (async () => 'decrypted-secret-payload'),
       },
       './key': { keyManager: () => ({}) },
+      '@/lib/security/secret-input': loadSecretInput(),
       '@/lib/security/rate-limit': {
         allowAttempt: overrides.allowAttempt ?? (async () => true),
       },

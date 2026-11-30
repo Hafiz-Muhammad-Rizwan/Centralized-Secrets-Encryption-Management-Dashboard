@@ -47,12 +47,16 @@ they cannot insert, modify, activate or delete assignments. Anonymous users have
 no table access. User-editable `user_metadata` is never trusted for roles.
 
 The role table alone is not sufficient for the current authorization guard. Apply
-`202611070002_vault_security.sql`, `202611080003_module_backend.sql`, and then
-`202611290001_authorization_remediation.sql` in that order. The correction is
-mandatory after `202611080003`: it intentionally deactivates every membership,
-clears factor approvals/bootstrap tokens, revokes observed sessions, expires
-grants and sets an account-wide authentication cutoff. Follow the restoration
-procedure in `VAULT_OPERATIONS.md`; do not bulk-restore access without review.
+`202611070002_vault_security.sql`, `202611080003_module_backend.sql`, then
+`202611290001_authorization_remediation.sql`, followed by
+`202611290002_quota_concurrency.sql` and `202611290003_access_requests.sql` in that
+order. Do not rerun an already-applied migration. The correction is mandatory
+after `202611080003`: it intentionally deactivates every membership, clears factor
+approvals/bootstrap tokens, revokes observed sessions, expires grants and sets an
+account-wide authentication cutoff. Follow the restoration procedure in
+`VAULT_OPERATIONS.md`; do not bulk-restore access without review. The final two
+migrations add concurrent-quota protection and the durable access-request,
+review, approval/rejection, cancellation and active-grant workflows.
 
 ## 3. Create each login account
 
@@ -71,7 +75,9 @@ edge rate limits for the login server action before broader public use.
 
 Set Authentication → URL Configuration → Site URL to your production Vercel URL,
 for example `https://centralized-secrets-encryption-mana.vercel.app`.
-This password-only flow does not need a redirect callback allowlist entry yet.
+TOTP MFA uses the application's `/mfa/` flow rather than an OAuth redirect.
+Configure the exact password-recovery URL separately as described in
+`VAULT_OPERATIONS.md` before enabling recovery.
 
 ## 4. Assign the role through SQL Editor
 
@@ -91,7 +97,10 @@ values ('REPLACE_WITH_USER_UUID', 'team_lead', true);
 
 Repeat for each account. These names are examples, not built-in credentials.
 Login uses the account's **email and password**, not the displayed sample names.
-Provisioning and directory routes require `team_lead`.
+Provisioning and owner mutations require `team_lead`. Directory metadata and
+payload access are owner/active-grant based; developer requests and approvals are
+separate durable workflows. Security-analyst audit access does not imply secret
+decryption access.
 
 To disable access, run:
 
@@ -156,8 +165,9 @@ project, this migration and actual accounts; they have not been claimed as teste
 ### Local verification completed
 
 - `npm run build`: passed with all application routes dynamically rendered.
-- `npm run test:security`: 76 tests passed on 2026-11-29 (including retained demo and risk-methodology regression tests).
-- `npm run risk:check` and `npm run risk:report`: passed; 13 risks, 16 STRIDE threats and 18 controls validated. `npm run risk:release` correctly returned exit code 2 with **NO-GO** and 12 unresolved gates.
+- `npm run test:security`: 86 tests passed on 2026-11-29 (including durable access-workflow, demo and risk-methodology regression tests).
+- `npm run test:components`: 23 tests passed, including real review, approval, rejection, request and cancellation interactions.
+- `npm run risk:check` and `npm run risk:report`: passed; 13 risks, 16 STRIDE threats and 19 controls validated. `npm run risk:release` correctly returned exit code 2 with **NO-GO** and 13 unresolved gates.
 - Application/scripts/tests/config ESLint and `git diff --check`: passed.
 - Production server: all five workspace URLs redirected anonymous requests to
   login; `/` redirected to login; email/password form returned HTTP 200 with

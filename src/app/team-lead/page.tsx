@@ -3,5 +3,5 @@ import RoleWorkspace from "@/components/RoleWorkspace";
 
 export default async function TeamLeadPage() {
   const access = await requireRole("team_lead");
-  return <RoleWorkspace identity={access.email} role="Team Lead" />;
+  return <RoleWorkspace identity={access.email} userId={access.userId} role="Team Lead" />;
 }

@@ -14,5 +14,5 @@ export default async function SecretsDirectoryPage() {
   if (!access.mfaVerified) redirect("/mfa/");
 
   const roleName = ROLE_DISPLAY[access.role] ?? "Team Lead";
-  return <RoleWorkspace identity={access.email} role={roleName} initialTab="Secrets Directory" />;
+  return <RoleWorkspace identity={access.email} userId={access.userId} role={roleName} initialTab="Secrets Directory" />;
 }

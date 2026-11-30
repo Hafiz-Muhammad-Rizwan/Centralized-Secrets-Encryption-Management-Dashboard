@@ -20,6 +20,7 @@ export async function enrollAuthenticator(bootstrapToken: unknown): Promise<MfaS
     const { data: { user }, error } = await client.auth.getUser();
     if (error || !user || user.id !== access.userId) return denied;
     if (user.factors?.some(f => f.status === "verified")) return denied;
+    // Bootstrap authorization is consumed before enrollment; retries need a fresh administrator token.
     const { data: authorized, error: authorizeError } = await client.rpc("authorize_mfa_bootstrap", { token: bootstrapToken });
     if (authorizeError || authorized !== true) return denied;
     // Clean up only this user's UNVERIFIED attempts; never replace a verified MFA

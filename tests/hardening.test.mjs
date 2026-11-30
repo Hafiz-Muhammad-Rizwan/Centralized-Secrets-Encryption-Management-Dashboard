@@ -18,7 +18,7 @@ function load(path, imports = {}, env = {}, extras = {}) {
 }
 const factorId = '12345678-1234-1234-1234-123456789abc';
 const redirect = path => { throw Error(`redirect:${path}`); };
-function mfa({ active = true, foreign = false, verified = false, upgrade = true, limited = false, error = false, bootstrapAllowed = true, registerAllowed = true } = {}) {
+function mfa({ active = true, foreign = false, verified = false, upgrade = true, limited = false, error = false, bootstrapAllowed = true, registerAllowed = true, enrollError = false, cleanupError = false, registrationCleanupError = false } = {}) {
   let verifyCalls = 0; let enrollCalls = 0; let unenrollCalls = 0; const rpcCalls = [];
   const member = { userId: 'owner', role: 'developer', mfaVerified: verified, factors: verified ? [{ id: factorId, type: 'totp' }] : [] };
   const client = { rpc: async (name, args) => {
@@ -30,8 +30,8 @@ function mfa({ active = true, foreign = false, verified = false, upgrade = true,
     getUser: async () => ({ data: { user: { id: 'owner', factors: foreign ? [] : [{ id: factorId, factor_type: 'totp', status: verified ? 'verified' : 'unverified' }] } }, error: null }),
     mfa: {
       challengeAndVerify: async () => { verifyCalls++; member.mfaVerified = upgrade; return { error: error ? Error('provider private info') : null }; },
-      enroll: async () => { enrollCalls++; return { data: { id: factorId, totp: { qr_code: 'data:image/svg+xml;utf-8,<svg/>', secret: 'private-seed' } }, error: null }; },
-      unenroll: async () => { unenrollCalls++; return { error: null }; },
+      enroll: async () => { enrollCalls++; return { data: { id: factorId, totp: { qr_code: 'data:image/svg+xml;utf-8,<svg/>', secret: 'private-seed' } }, error: enrollError ? Error('provider private info') : null }; },
+      unenroll: async () => { unenrollCalls++; return { error: cleanupError || (registrationCleanupError && unenrollCalls > 1) ? Error('provider private info') : null }; },
     },
   }};
   const actions = load('src/app/mfa/actions.ts', {
@@ -104,6 +104,28 @@ test('failed factor registration removes the new unverified factor', async () =>
   assert.equal(calls().enrollCalls, 1);
   assert.equal(calls().unenrollCalls, 2);
   assert.deepEqual(calls().rpcCalls.map(call => call.name), ['authorize_mfa_bootstrap', 'register_mfa_factor']);
+});
+
+test('MFA enrollment and cleanup provider failures stay closed and generic', async () => {
+  const token = 'a'.repeat(64);
+  const failedEnrollment = mfa({ enrollError: true });
+  const enrollmentResult = await failedEnrollment.actions.enrollAuthenticator(token);
+  assert.match(enrollmentResult.error, /^Unable/);
+  assert.ok(!JSON.stringify(enrollmentResult).includes('provider private info'));
+  assert.deepEqual(failedEnrollment.calls().rpcCalls.map(call => call.name), ['authorize_mfa_bootstrap']);
+  assert.equal(failedEnrollment.calls().enrollCalls, 1);
+  assert.equal(failedEnrollment.calls().unenrollCalls, 1);
+
+  const failedCleanup = mfa({ cleanupError: true });
+  assert.match((await failedCleanup.actions.enrollAuthenticator(token)).error, /^Unable/);
+  assert.equal(failedCleanup.calls().enrollCalls, 0);
+  assert.equal(failedCleanup.calls().unenrollCalls, 1);
+
+  const failedRegistrationCleanup = mfa({ registerAllowed: false, registrationCleanupError: true });
+  const cleanupResult = await failedRegistrationCleanup.actions.enrollAuthenticator(token);
+  assert.match(cleanupResult.error, /^Unable/);
+  assert.ok(!JSON.stringify(cleanupResult).includes('private-seed'));
+  assert.equal(failedRegistrationCleanup.calls().unenrollCalls, 2);
 });
 test('local rate buckets enforce counts and expire', async () => {
   let now = 1000;

@@ -11,6 +11,8 @@ This document records the complete, database-backed implementation and integrati
   - `supabase/migrations/202611070002_vault_security.sql`: Core vault tables, RLS policies, session verification, and cryptographic RPCs.
   - `supabase/migrations/202611080003_module_backend.sql`: Metadata columns (`secret_type`, `environment`, `service`, `rotation_policy`), module-specific RPC functions (`vault_create_module`, `vault_list_modules`, `vault_rotate_module`).
   - `supabase/migrations/202611290001_authorization_remediation.sql`: Mandatory correction after `202611080003`; restores strict session/MFA approval guards and contains memberships, approvals, sessions and grants pending administrator review.
+  - `supabase/migrations/202611290002_quota_concurrency.sql`: Serializes per-owner provisioning quota checks with transaction-scoped advisory locks.
+  - `supabase/migrations/202611290003_access_requests.sql`: Durable developer requests, owner review/decision, pending-request cancellation, active-grant listing and transactional audit events.
 - **Cryptographic Envelope:** Node.js AES-256-GCM envelope encryption (`src/lib/vault/crypto.ts`). Root key stored exclusively in server environment variable `ENCRYPTION_KEY`.
 - **Authorization & Security:** Supabase Auth session with a strictly validated session ID/authentication time and approved AAL2 (TOTP) factor, forced Row Level Security (RLS), role validation (`team_lead` required for creation, rotation, and deletion), exact-origin/JSON/Fetch Metadata checks on mutating APIs, and parameterized SQL / PLpgSQL stored procedures preventing SQL injection.
 
@@ -86,6 +88,24 @@ This document records the complete, database-backed implementation and integrati
      3. Record is deleted from `vault_private.secrets`, and a `'secret_deleted'` event is durably recorded in `vault_private.events`.
      4. Directory modal closes and table refreshes immediately.
 
+### Durable access-request and review workflow
+
+- `src/lib/vault/access-requests.ts` revalidates the authenticated AAL2 session,
+  active membership, approved factor, role and per-operation rate limit before
+  calling narrowly granted PostgreSQL RPCs.
+- Developers can create and cancel their own pending requests and inspect their
+  own history/active grants. Requestable records expose only ciphertext-free
+  metadata and indicate whether an active grant already exists.
+- Only the owning team lead can list requests for a secret, record a review or
+  approve/reject it. Approval is rejected until a durable review exists, and its
+  TTL cannot exceed the requested TTL.
+- Approval delegates grant issuance to `public.vault_grant`; rejection, expiry
+  and cancellation cannot create access. Request creation, review, decision,
+  grant issuance and corresponding audit writes share database transactions.
+- Audit failure rolls back both the request state change and any issued grant.
+  The workflow is a real single-owner operation, not a toast-only placeholder or
+  a two-person approval control.
+
 ---
 
 ## 4. Endpoints & Request-Handling Summary
@@ -99,6 +119,13 @@ This document records the complete, database-backed implementation and integrati
 | **Module 2** (Zaid Hassan) | `rotateSecret` / `/api/secrets-directory` | `POST` | Update / Re-encrypt | `vault_rotate_module` RPC |
 | **Module 2** (Zaid Hassan) | `deleteSecret` / `/api/secrets-directory` | `DELETE` | Delete Record | `vault_delete` RPC |
 
+The supporting access workflow is exposed through authenticated Server Actions
+in `src/app/access-requests/actions.ts`: `loadAccessRequests`,
+`loadActiveGrants`, `loadRequestableSecrets`, `submitAccessRequest`,
+`recordAccessReview`, `recordAccessDecision` and `cancelPendingAccessRequest`.
+They call the corresponding `public.vault_*_access_request*` and
+`public.vault_list_my_grants` RPCs; there is no separate public REST endpoint.
+
 Authenticated `POST`/`DELETE` Route Handlers require the exact configured
 `APP_ORIGIN`, reject cross-site Fetch Metadata, and require
 `Content-Type: application/json` for JSON bodies. Missing/unsafe origin
@@ -111,8 +138,11 @@ configuration fails closed. Server Actions retain Next.js Origin/Host protection
 All security tests, TypeScript compilation, and Next.js production builds execute cleanly:
 
 ```sh
-# Run security, module and risk-methodology tests (76 passing tests)
+# Run security, module and risk-methodology tests (86 passing tests)
 npm run test:security
+
+# Run durable workflow component interaction tests (23 passing tests)
+npm run test:components
 
 # Typecheck
 npx tsc --noEmit
@@ -140,3 +170,8 @@ Database security tests in `tests/sql/vault-security.sql` verify:
 - Optimistic version increment on rotation (`vault_rotate_module`).
 - Rejection of invalid environments, unauthenticated access, and cross-owner mutations.
 - Owner-only permanent deletion with audit logging (`vault_delete`).
+- Durable access-request creation, owner-only review and decision, TTL caps,
+  grant expiry, cancellation, duplicate/state-transition denial and audit-write
+  rollback (`202611290003_access_requests.sql`).
+- Per-owner quota boundaries and transaction-scoped advisory-lock presence
+  (`202611290002_quota_concurrency.sql`).

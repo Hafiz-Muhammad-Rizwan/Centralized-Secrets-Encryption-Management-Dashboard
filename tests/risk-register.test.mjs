@@ -59,7 +59,7 @@ test("current register is valid and covers every methodology", () => {
   assert.equal(result.report.risks[0].id, "V-07");
   assert.equal(result.report.risks[0].wses, 76);
   assert.equal(result.release.decision, "NO-GO");
-  assert.equal(result.release.blocker_count, 12);
+  assert.equal(result.release.blocker_count, 13);
   assert.match(renderSummary(result), /Real-secret release: NO-GO/);
 });
 

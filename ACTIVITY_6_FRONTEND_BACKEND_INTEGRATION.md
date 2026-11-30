@@ -26,7 +26,7 @@ Task 3 requires transforming the frontend prototype from prior activities into a
     - Production Secrets = `allDisplaySecrets.filter(s => s.env === "PROD").length`
     - Staging Secrets = `allDisplaySecrets.filter(s => s.env === "STAGING").length`
     - Development Secrets = `allDisplaySecrets.filter(s => s.env === "DEV").length`
-    - Total Access Events = sum of durable audit events from `vault_private.events`
+    - Total Access Events = sum of each visible record's `secret_read_authorized` event count; this is read authorization, not confirmed plaintext display.
 
 - **Workspace Overview Dashboard (`RoleWorkspace.tsx`):**
   - Integrated a live database status indicator in the spotlight cards that queries the backend on mount and after mutations, displaying:
@@ -40,7 +40,7 @@ Task 3 requires transforming the frontend prototype from prior activities into a
   - Submits the form data directly to the `provisionSecret()` server action (and `POST /api/provision-secret`).
   - Fields transmitted:
     - `name`: Sanitized, lowercase alphanumeric identifier (`^[a-z0-9_-]{3,50}$`).
-    - `value`: Plaintext credential (enforces min length 8, max 4096 characters, never logged or exposed in transit).
+    - `value`: Plaintext credential (enforces min length 8, max 8192 UTF-8 bytes; submitted through the authenticated server path without logging and envelope-encrypted before database insertion).
     - `env`: Cloud environment (`PROD`, `STAGING`, or `DEV`).
     - `type`: Secret classification (`API Key`, `DB Credential`, `SSH Key`, etc.).
     - `service`: Associated workload name (`^[A-Za-z0-9 ._/&-]{3,100}$`).
@@ -53,16 +53,17 @@ Task 3 requires transforming the frontend prototype from prior activities into a
 
 - **Permanent Secret Deletion Action (`SecretsDirectoryModule.tsx`):**
   - Sends `{ id }` to `deleteSecret()` / `DELETE /api/secrets-directory`.
-  - Executes `public.vault_delete(secret_id)` in PostgreSQL, deleting the secret row and appending an immutable `'secret_deleted'` audit event.
+  - Executes `public.vault_delete(secret_id)` in PostgreSQL, deleting the secret row and appending a durable `'secret_deleted'` audit event in the same transaction.
 
 ---
 
 ### Requirement 3: Retrieve stored records from the backend and display them in appropriate interfaces
 
 - **Directory Interface (`SecretsDirectoryModule.tsx`):**
-  - Retrieves stored database records and displays them in a responsive 6-column data table showing Name, Service, Type, Environment pill, Last Rotated timestamp, Version, and Access Count.
-  - Inspection modal displays persistent UUID and SHA-256 key fingerprint stored in the database.
-  - Authorized payload reveal retrieves the stored envelope from `vault_read(id)`, checks access permissions, decrypts on the server, and returns the plaintext with an automatic 10-second auto-masking countdown.
+  - Retrieves stored database records and displays them in a responsive table showing Name, Service, Type, Environment pill, Last Rotated timestamp, Version, and Read Authorization Count.
+  - The count reflects durable `secret_read_authorized` audit events, not proof that plaintext decryption or display succeeded; authorized replacement/rotation can also increment it.
+  - Inspection modal displays the persistent database UUID.
+  - Authorized payload reveal retrieves the stored envelope from `vault_read(id)`, checks access permissions, decrypts on the server, and returns the plaintext with an automatic 10-second auto-masking countdown. Masking does not revoke a browser copy.
 
 - **Provisioning Interface (`SecretProvisioningModule.tsx`):**
   - Directly queries `getRecentProvisions()` on mount and after form submissions.
@@ -103,6 +104,27 @@ Task 3 requires transforming the frontend prototype from prior activities into a
   - **Access denied / Non-team-lead:** *"Unable to complete this operation. Check your access or contact the administrator."*
   - **Database outage / network disconnect:** Safe generic message: *"The backend could not store this secret. Check your connection and try again."*
 
+### Durable access-request and review integration
+
+- **Developer request controls:** `RequestAccessPage` submits the selected secret,
+  purpose and requested TTL through `submitAccessRequest()` to
+  `public.vault_create_access_request()`. `RequestHistoryPage` invokes
+  `cancelPendingAccessRequest()` for the requester's own pending request.
+- **Owner review controls:** `ApprovalQueuePage` invokes `recordAccessReview()` and
+  then `recordAccessDecision()`; Review and Approve/Reject are no longer local
+  toast-only actions. The database requires the durable review, verifies owner and
+  role, caps approval TTL, creates the grant and writes audit events transactionally.
+- **Active grants:** `MyActiveLeasesPage` loads real grants through
+  `public.vault_list_my_grants()`. Its renewal button opens the request workflow
+  with the selected secret; it does not pretend to extend an existing lease directly.
+- **Failure behavior:** rejected or failed actions retain an inline error, restore
+  retry controls and show no success toast. Audit failure rolls back the database
+  operation rather than leaving a false success state.
+- **Scope:** requestable metadata is intentionally visible workspace-wide to
+  developers, but contains no ciphertext or payload. Analysts receive no implicit
+  request or decryption privilege. This remains a single-owner decision process,
+  not two-person authorization.
+
 ---
 
 ## 3. Dedicated Route Integration
@@ -110,8 +132,8 @@ Task 3 requires transforming the frontend prototype from prior activities into a
 The application routes have been unified so that both navigation models work seamlessly:
 
 1. **Embedded Workspace Navigation:**
-   - Within `/team-lead`, the Team Lead workspace sidebar includes **"Provision secret"** and **"Secrets inventory"**.
-   - Within `/developer`, the Developer workspace sidebar includes **"Secrets inventory"** (with read/inspect access to authorized secrets).
+   - Within `/team-lead`, the Team Lead workspace includes **"Provision secret"**, **"Secrets inventory"**, **"Approval queue"** and **"My active leases"**.
+   - Within `/developer`, the Developer workspace includes **"Secrets inventory"** (with read/inspect access to authorized secrets), **"Request access"**, **"Request history"** and **"My active leases"**.
 2. **Direct Route URLs:**
    - `/provision-secret`: Direct access route for Team Leads to provision secrets.
    - `/secrets-directory`: Direct access route for authorized workspace members to browse the secrets directory.
@@ -126,8 +148,11 @@ The application routes have been unified so that both navigation models work sea
 All automated verification checks run and pass with zero errors:
 
 ```sh
-# Security & Integration Unit Tests (53 tests passing)
+# Security & Integration Unit Tests (86 passing tests)
 npm run test:security
+
+# Workflow Component Interaction Tests (23 passing tests)
+npm run test:components
 
 # TypeScript Typecheck (0 errors)
 npx tsc --noEmit
@@ -144,3 +169,10 @@ The test suite in `tests/integration.test.mjs` directly verifies:
 - Retrieval of stored database records replacing mock data in the frontend table.
 - Graceful handling of unsuccessful responses with safe messaging.
 - Optimistic version checking, re-encryption on rotation, and permanent database deletion.
+
+`tests/components/AccessWorkflowPages.test.tsx` verifies that Review, Approve,
+Reject, request submission, cancellation and renewal navigation invoke the real
+Server Actions and do not report success after failures. Isolated PostgreSQL tests
+in `tests/sql/vault-security.sql` also verify owner-only review/decision,
+review-before-decision, TTL caps, grant expiry and audit-failure rollback. These
+fixture tests are not a live Supabase or authenticated-browser test.

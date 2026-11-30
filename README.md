@@ -43,12 +43,19 @@ Apply `supabase/migrations/202611060001_workspace_members.sql` once in the
 Supabase SQL Editor. Before enabling protected workspace access, apply
 `202611070002_vault_security.sql`, `202611080003_module_backend.sql`, and then the
 mandatory `202611290001_authorization_remediation.sql` correction in that order.
+Then apply `202611290002_quota_concurrency.sql` and
+`202611290003_access_requests.sql`; do not rerun already-applied migrations.
 The correction contains the authorization regression in `202611080003`; complete
 its administrator review/restoration procedure before signing users back in.
 Explicitly assign each reviewed account a role (`team_lead`, `developer`, or
 `security_analyst`). Real storage remains disabled unless
-`SECURITY_DATA_ENABLED=true` and `VAULT_ENABLED=true` are configured. See
-[SUPABASE_AUTH_SETUP.md](SUPABASE_AUTH_SETUP.md) and
+`SECURITY_DATA_ENABLED=true` and `VAULT_ENABLED=true` are configured.
+
+Developers can submit durable access requests, and secret owners can record a
+review followed by approval or rejection with an audited, time-limited grant.
+Pending requests can be cancelled. This is an owner-controlled workflow, not a
+two-person approval system; direct owner grant/revoke operations also remain.
+See [SUPABASE_AUTH_SETUP.md](SUPABASE_AUTH_SETUP.md) and
 [ACTIVITY_6_BACKEND_MODULES.md](ACTIVITY_6_BACKEND_MODULES.md).
 
 CI additionally runs isolated PostgreSQL authorization tests, scans dependencies,
