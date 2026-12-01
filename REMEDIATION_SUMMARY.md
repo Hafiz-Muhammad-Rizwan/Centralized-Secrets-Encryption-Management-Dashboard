@@ -2,9 +2,9 @@
 
 Date: 2026-11-07. Authorization/API correction update: 2026-11-29.
 Durable access-workflow and action-audit update: 2026-11-29.
-Baseline: `SYSTEM_FLAWS_AND_VULNERABILITIES_REPORT.md`.
-The baseline report was preserved. This summary distinguishes implemented code,
-local verification, and operator work that has not been performed.
+The historical baseline report was removed from the lean working tree; Git history
+remains unchanged. This summary distinguishes implemented code, local verification,
+and operator work that has not been performed.
 
 **Deployment status: not deployed; live Supabase not modified; real-secret release
 not approved.** Apply the full migration sequence, including the mandatory
@@ -141,9 +141,8 @@ gates; a structurally valid register is not release approval.
   `tests/components/AccessWorkflowPages.test.tsx`,
   `tests/sql/{bootstrap,vault-security}.sql`. Prior sample regression tests retained.
 - Documentation: `VAULT_OPERATIONS.md`, `REMEDIATION_SUMMARY.md`, `README.md`,
-  `SUPABASE_AUTH_SETUP.md`, `ACTIVITY_6_BACKEND_MODULES.md`,
-  `ACTIVITY_6_FRONTEND_BACKEND_INTEGRATION.md`, `.env.example`,
-  `security/RISK_METHODOLOGY.md`, `SECURITY_APPLIED_PRINCIPLES.md` supersession notice.
+  `SUPABASE_AUTH_SETUP.md`, `.env.example`, `security/RISK_METHODOLOGY.md`,
+  `SECURITY_APPLIED_PRINCIPLES.md` supersession notice.
 
 ## Local verification
 
@@ -160,8 +159,8 @@ gates; a structurally valid register is not release approval.
   evidence.
 - `npx tsc --noEmit`: **passed**.
 - `npm run build`: **passed**, including new vault/account/audit/report routes.
-- `npm run lint`: **zero errors**, one preexisting unused-variable warning in a
-  coursework helper under `.github/prompts/design-system/scripts/`.
+- `npm run lint`: **zero errors and zero warnings** after unrelated coursework
+  tooling was removed from the working tree.
 - PostgreSQL 17 isolated, network-disabled container: all six migrations applied;
   `tests/sql/vault-security.sql` **passed**, including strict missing-claim/session
   denials, containment/reviewed-restoration, quota boundaries, access-request

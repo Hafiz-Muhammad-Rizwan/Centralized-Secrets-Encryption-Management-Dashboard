@@ -66,7 +66,7 @@
       "outputs": ["Application, data, identity, build and operational scope"],
       "evidence": [
         {"type": "document", "path": "security/RISK_METHODOLOGY.md"},
-        {"type": "document", "path": "ACTIVITY_6_BACKEND_MODULES.md"}
+        {"type": "document", "path": "README.md"}
       ],
       "open_items": ["Live provider configuration remains unverified"]
     },
@@ -90,7 +90,7 @@
       "outputs": ["STRIDE scenarios mapped to current risks and controls"],
       "evidence": [
         {"type": "document", "path": "security/risk-register.json"},
-        {"type": "document", "path": "SYSTEM_FLAWS_AND_VULNERABILITIES_REPORT.md"}
+        {"type": "document", "path": "REMEDIATION_SUMMARY.md"}
       ],
       "open_items": []
     },

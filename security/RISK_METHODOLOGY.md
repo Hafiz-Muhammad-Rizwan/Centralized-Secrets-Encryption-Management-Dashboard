@@ -16,9 +16,9 @@ configuration controls referenced by the register.
   validates the register, recalculates scores and emits a deterministic report.
 - [`tests/risk-register.test.mjs`](../../tests/risk-register.test.mjs) verifies the
   scoring formulas, validation rules and release-enforcement behavior.
-- [`SYSTEM_FLAWS_AND_VULNERABILITIES_REPORT.md`](../SYSTEM_FLAWS_AND_VULNERABILITIES_REPORT.md)
-  remains historical point-in-time evidence. Do not rewrite its original scores
-  to make the current implementation appear safer.
+- [`REMEDIATION_SUMMARY.md`](../REMEDIATION_SUMMARY.md) records the current
+  remediation status. Historical coursework artifacts are not part of this lean
+  working tree; Git history remains unchanged.
 
 Run the normal structural check with:
 

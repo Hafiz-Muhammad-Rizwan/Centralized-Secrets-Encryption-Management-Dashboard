@@ -271,9 +271,9 @@ See `SUPABASE_AUTH_SETUP.md` for exact rollout and environment configuration.
 
 Final local results: production build on Next.js 16.4.5 passed; TypeScript, application lint and `git diff --check` passed; all 18 security regression tests passed. The full npm advisory scan (including development dependencies) reported **0 known vulnerabilities** after the dependency patches. CI also checks the full dependency tree for high/critical advisories. This is a dated advisory result, not proof of absence of flaws.
 
-Repository-wide lint exits successfully with one existing unused-variable warning
-in `.github/prompts/design-system/scripts/generate-tokens.cjs`. CommonJS files
-explicitly permit `require()`; application TypeScript rules remain enabled.
+Repository-wide lint passes with zero errors and zero warnings after unrelated
+coursework tooling was removed. CommonJS files explicitly permit `require()`;
+application TypeScript rules remain enabled.
 
 HTTP smoke checks against the production server confirmed anonymous and forged-cookie denial for all five workspaces and `/mfa/`, no-store responses, per-request CSP nonce variation, Permissions Policy and HSTS. A cross-origin request using the real login Server Action identifier was rejected (HTTP 500 from the framework origin check). No live accounts were used.
 

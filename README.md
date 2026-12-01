@@ -2,8 +2,8 @@
 
 Next.js server application with Supabase email/password authentication, native
 TOTP two-factor authentication, role checks, and a server-side encrypted vault. The
-original role dashboards remain explicitly labelled simulations for metrics and
-approval workflows. The two Activity 3 modules embedded in those dashboards —
+original role dashboards remain explicitly labelled simulations for metrics, team
+records, anomalies, and incidents. The two Activity 3 modules embedded in those dashboards —
 **Secret Provisioning** and **Secrets Directory** — use the real PostgreSQL vault
 when the backend is enabled; they do not fall back to sample secrets.
 
@@ -56,7 +56,7 @@ review followed by approval or rejection with an audited, time-limited grant.
 Pending requests can be cancelled. This is an owner-controlled workflow, not a
 two-person approval system; direct owner grant/revoke operations also remain.
 See [SUPABASE_AUTH_SETUP.md](SUPABASE_AUTH_SETUP.md) and
-[ACTIVITY_6_BACKEND_MODULES.md](ACTIVITY_6_BACKEND_MODULES.md).
+[REMEDIATION_SUMMARY.md](REMEDIATION_SUMMARY.md).
 
 CI additionally runs isolated PostgreSQL authorization tests, scans dependencies,
 validates the security risk register, produces a risk-report artifact, and produces
@@ -79,6 +79,4 @@ Live retirement has not been performed by this implementation.
 
 See [REMEDIATION_SUMMARY.md](REMEDIATION_SUMMARY.md) for V-01–V-13 status and verification,
 [VAULT_OPERATIONS.md](VAULT_OPERATIONS.md) for migration/environment/recovery details,
-and [SUPABASE_AUTH_SETUP.md](SUPABASE_AUTH_SETUP.md) for the original account setup.
-The historical assessment remains in `SYSTEM_FLAWS_AND_VULNERABILITIES_REPORT.md`;
-it is point-in-time evidence, not a statement about the newly implemented code.
+and [SUPABASE_AUTH_SETUP.md](SUPABASE_AUTH_SETUP.md) for account setup.
