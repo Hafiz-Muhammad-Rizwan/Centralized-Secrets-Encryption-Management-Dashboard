@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { mutationRequestError } from '@/lib/security/csrf';
 import {
   provisionModuleSecret,
   getRecentModuleSecrets,
@@ -22,6 +23,13 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const requestError = mutationRequestError(request, true);
+  if (requestError) {
+    return NextResponse.json(
+      { error: requestError === 'content-type' ? 'Content-Type must be application/json.' : 'Request origin is not allowed.' },
+      { status: requestError === 'content-type' ? 415 : 403 },
+    );
+  }
   try {
     const body = await request.json().catch(() => null);
     if (!body || typeof body !== 'object') {

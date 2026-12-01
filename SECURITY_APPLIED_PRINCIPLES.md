@@ -6,6 +6,12 @@
 > and `REMEDIATION_SUMMARY.md` for the current release. The remaining sections below
 > describe the preceding authentication-only review; older test counts, missing
 > vault statements and fail-closed Redis policy are historical.
+>
+> **Superseded WSES formula (2026-11-29):** The formula and 1/3/5 scoring in
+> section 7 are preserved as historical evidence only. The current canonical
+> weighted 0–100 model, bands and machine-readable register are defined in
+> [security/RISK_METHODOLOGY.md](security/RISK_METHODOLOGY.md); do not combine
+> scores from the two models.
 
 
 Date: 2026-11-07 (Asia/Karachi). Scope: current repository, server authentication,
@@ -265,9 +271,9 @@ See `SUPABASE_AUTH_SETUP.md` for exact rollout and environment configuration.
 
 Final local results: production build on Next.js 16.4.5 passed; TypeScript, application lint and `git diff --check` passed; all 18 security regression tests passed. The full npm advisory scan (including development dependencies) reported **0 known vulnerabilities** after the dependency patches. CI also checks the full dependency tree for high/critical advisories. This is a dated advisory result, not proof of absence of flaws.
 
-Repository-wide lint exits successfully with one existing unused-variable warning
-in `.github/prompts/design-system/scripts/generate-tokens.cjs`. CommonJS files
-explicitly permit `require()`; application TypeScript rules remain enabled.
+Repository-wide lint passes with zero errors and zero warnings after unrelated
+coursework tooling was removed. CommonJS files explicitly permit `require()`;
+application TypeScript rules remain enabled.
 
 HTTP smoke checks against the production server confirmed anonymous and forged-cookie denial for all five workspaces and `/mfa/`, no-store responses, per-request CSP nonce variation, Permissions Policy and HSTS. A cross-origin request using the real login Server Action identifier was rejected (HTTP 500 from the framework origin check). No live accounts were used.
 

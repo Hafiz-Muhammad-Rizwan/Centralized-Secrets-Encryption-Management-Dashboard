@@ -4,6 +4,7 @@ import { vaultAccess } from './access';
 import { seal, unseal } from './crypto';
 import { keyManager } from './key';
 import { allowAttempt } from '@/lib/security/rate-limit';
+import { isDemoCredential, isSecretType, MAX_SECRET_VALUE_BYTES, secretByteLength } from '@/lib/security/secret-input';
 
 export type ModuleEnvironment = 'PROD' | 'STAGING' | 'DEV';
 
@@ -41,7 +42,7 @@ const denied = {
 
 function formatError(err: unknown, defaultMessage = 'Unable to complete this operation. Check your access or contact the administrator.'): string {
   if (!err) return defaultMessage;
-  const msg = err instanceof Error ? err.message : typeof err === 'object' && err !== null && 'message' in err ? String((err as any).message) : String(err);
+  const msg = err instanceof Error ? err.message : typeof err === 'object' && err !== null && 'message' in err ? String((err as { message: unknown }).message) : String(err);
   if (!msg || msg === '{}' || msg === '[object Object]') return defaultMessage;
   if (msg.includes('vault_private') || msg.includes('relation') || msg.includes('column') || msg.includes('table') || msg.includes('SQL')) {
     return 'Database error: database operation failed. Check permissions.';
@@ -51,17 +52,6 @@ function formatError(err: unknown, defaultMessage = 'Unable to complete this ope
 const namePattern = /^[a-z0-9_-]{3,50}$/;
 const typePattern = /^[A-Za-z0-9 ._-]{1,40}$/;
 const servicePattern = /^[A-Za-z0-9 ._/&-]{3,100}$/;
-const secretTypes = new Set([
-  'API Key',
-  'DB Credential',
-  'SSH Key',
-  'TLS Certificate',
-  'OAuth Token',
-  'Webhook Secret',
-  'IAM Key',
-  'API Token',
-  'Password',
-]);
 const environments = new Set<ModuleEnvironment>(['PROD', 'STAGING', 'DEV']);
 const rotationPolicies = new Set(['30 Days', '60 Days', '90 Days', '180 Days']);
 const uuid = (value: unknown): value is string =>
@@ -89,8 +79,8 @@ function parseInput(input: unknown): ModuleSecretInput | null {
     : null;
 
   if (!namePattern.test(name)) return null;
-  if (value.length < 8 || Buffer.byteLength(value, 'utf8') > 8192) return null;
-  if (!secretTypes.has(type) || !typePattern.test(type)) return null;
+  if (value.length < 8 || secretByteLength(value) > MAX_SECRET_VALUE_BYTES || isDemoCredential(value)) return null;
+  if (!isSecretType(type) || !typePattern.test(type)) return null;
   if (!env) return null;
   if (!servicePattern.test(service)) return null;
   if (!rotationPolicies.has(rotationPolicy)) return null;

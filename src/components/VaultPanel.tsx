@@ -5,20 +5,25 @@ export type VaultRow = { id: string; name: string; owner_id: string; version: nu
 function SecretCard({ row, canManage }: { row: VaultRow; canManage: boolean }) {
   const [state, action, pending] = useActionState(changeSecret, { error: '' });
   const [revealed, setRevealed] = useState('');
+  const [revealVersion, setRevealVersion] = useState(0);
   const [error, setError] = useState('');
   const [working, start] = useTransition();
   useEffect(() => {
     if (!revealed) return;
     const timer = setTimeout(() => setRevealed(''), 30_000);
     const hide = () => setRevealed('');
+    const hideWhenHidden = () => { if (document.hidden) setRevealed(''); };
     window.addEventListener('blur', hide);
     window.addEventListener('pagehide', hide);
-    return () => { clearTimeout(timer); window.removeEventListener('blur', hide); window.removeEventListener('pagehide', hide); };
-  }, [revealed]);
+    window.addEventListener('visibilitychange', hideWhenHidden);
+    return () => { clearTimeout(timer); window.removeEventListener('blur', hide); window.removeEventListener('pagehide', hide); window.removeEventListener('visibilitychange', hideWhenHidden); };
+  }, [revealed, revealVersion]);
   return <article className="vault-card"><h2>{row.name}</h2><p>Version {row.version} · Updated {row.updated_at}</p>
     <button className="secondary-button" disabled={working} onClick={() => start(async () => {
-      try { const result = await revealSecret(row.id); setRevealed(result.value ?? ''); setError(result.error); }
-      catch { setError('Unable to reveal this secret.'); }
+      setRevealed('');
+      setError('');
+      try { const result = await revealSecret(row.id); setRevealed(result.value ?? ''); setError(result.error); setRevealVersion((version) => version + 1); }
+      catch { setRevealed(''); setError('Unable to reveal this secret.'); }
     })}>Reveal for 30 seconds</button>
     {revealed && <div><pre>{revealed}</pre><button onClick={() => setRevealed('')}>Hide now</button></div>}
     <p role="status">{error}</p>
@@ -29,7 +34,7 @@ function SecretCard({ row, canManage }: { row: VaultRow; canManage: boolean }) {
       <label>Recipient user UUID<input name="recipient" maxLength={36} /></label>
       <button name="operation" value="grant" disabled={pending}>Grant access for 1 hour</button>{' '}
       <button name="operation" value="revoke" disabled={pending}>Revoke recipient access</button>
-      <details><summary>Delete this secret</summary><p>Deletes the current record and grants. Audit events and backups are retained.</p><button name="operation" value="delete" disabled={pending}>Confirm deletion</button></details>
+      <details><summary>Delete this secret</summary><p>Permanently deletes the current secret and its grants. Audit events remain; this application does not provide a backup or restore operation.</p><button name="operation" value="delete" disabled={pending}>Confirm deletion</button></details>
       <p role="status">{state.error || state.message}</p>
     </form>}
   </article>;

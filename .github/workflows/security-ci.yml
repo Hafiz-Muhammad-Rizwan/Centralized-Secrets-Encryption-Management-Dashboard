@@ -27,6 +27,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm audit --audit-level=high --omit=dev --registry=https://registry.npmjs.org
+      - run: npm run risk:check
       - name: Database authorization regression tests (isolated fixture database)
         env:
           PGHOST: localhost
@@ -39,15 +40,25 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/202611060001_workspace_members.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/202611070002_vault_security.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/202611080003_module_backend.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/202611290001_authorization_remediation.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/202611290002_quota_concurrency.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/202611290003_access_requests.sql
           psql -v ON_ERROR_STOP=1 -f tests/sql/vault-security.sql
       - run: npm run test:security
-      - run: npx eslint src scripts tests next.config.ts
+      - run: npm run test:components
+      - run: npx eslint src scripts tests next.config.ts vitest.config.mts
       - run: npx tsc --noEmit
       - run: npm run build
+      - run: npm run risk:report
       - run: npm sbom --sbom-format cyclonedx > sbom.cdx.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dependency-sbom
           path: sbom.cdx.json
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-risk-report
+          path: risk-report.json
           retention-days: 30
 # Deployment is handled by Vercel. GitHub Pages cannot run server-side auth.

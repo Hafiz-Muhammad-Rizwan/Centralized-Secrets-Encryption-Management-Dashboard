@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import {
   AlertTriangle,
   Check,
@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { SecretRecord } from "./secretsStore";
 import { listSecrets, revealSecret, rotateSecret, deleteSecret } from "@/app/secrets-directory/actions";
+import { SECRET_TYPES } from "@/lib/security/secret-input";
 
 type BackendSecretRow = {
   id: string;
@@ -48,7 +49,7 @@ function toSecretRecord(row: BackendSecretRow): SecretRecord {
     accessCount: row.access_count,
     rotationPolicy: row.rotation_policy,
     algorithm: "AES-256-GCM envelope (server-side)",
-    fingerprint: "Stored server-side (not exposed)",
+    fingerprint: "Not returned by backend",
     maskedValue: "••••••••••••••••",
     plainValue: "",
     createdAt: row.updated_at,
@@ -61,6 +62,7 @@ function toSecretRecord(row: BackendSecretRow): SecretRecord {
 interface SecretsDirectoryProps {
   refreshKey?: number;
   canProvision?: boolean;
+  userId: string;
   onNavigateToProvision: () => void;
   onTriggerToast: (msg: string) => void;
 }
@@ -68,6 +70,7 @@ interface SecretsDirectoryProps {
 export default function SecretsDirectoryModule({
   refreshKey = 0,
   canProvision = true,
+  userId,
   onNavigateToProvision,
   onTriggerToast,
 }: SecretsDirectoryProps) {
@@ -92,7 +95,7 @@ export default function SecretsDirectoryModule({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
-  const [copiedFingerprint, setCopiedFingerprint] = useState(false);
+  const revealRequestVersion = useRef(0);
 
   // Load visible records from the backend. There is deliberately no mock fallback.
   useEffect(() => {
@@ -145,16 +148,37 @@ export default function SecretsDirectoryModule({
     return () => clearTimeout(timer);
   }, [isRevealed, revealCountdown, onTriggerToast]);
 
+  useEffect(() => {
+    if (!isRevealed) return;
+    const hide = () => {
+      setIsRevealed(false);
+      setRevealCountdown(null);
+      setRevealedValue("");
+    };
+    const hideWhenHidden = () => { if (document.hidden) hide(); };
+    window.addEventListener("blur", hide);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("visibilitychange", hideWhenHidden);
+    return () => {
+      window.removeEventListener("blur", hide);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("visibilitychange", hideWhenHidden);
+    };
+  }, [isRevealed]);
+
   const closeInspection = () => {
+    revealRequestVersion.current += 1;
     setInspectingSecret(null);
     setIsRevealed(false);
     setRevealCountdown(null);
     setRevealedValue("");
+    setRevealing(false);
     setConfirmDelete(false);
   };
 
   // Reveal only on demand. The list endpoint never returns plaintext.
   const handleToggleReveal = async () => {
+    const version = ++revealRequestVersion.current;
     if (isRevealed) {
       setIsRevealed(false);
       setRevealCountdown(null);
@@ -163,18 +187,22 @@ export default function SecretsDirectoryModule({
     }
     if (!inspectingSecret) return;
 
+    setRevealedValue("");
+    setRevealCountdown(null);
     if (inspectingSecret.id === "sec_xss_test") {
       setRevealedValue(inspectingSecret.plainValue);
       setIsRevealed(true);
       setRevealCountdown(10);
-      onTriggerToast("Test vector displayed as plain text with a 10s auto-masking timer.");
+      onTriggerToast("Local test vector displayed as plain text with a 10s auto-masking timer.");
       return;
     }
 
     setRevealing(true);
     try {
       const result = await revealSecret(inspectingSecret.id);
+      if (version !== revealRequestVersion.current) return;
       if (result.error || typeof result.value !== "string") {
+        setRevealedValue("");
         onTriggerToast(result.error || "Unable to reveal this secret.");
         return;
       }
@@ -183,13 +211,22 @@ export default function SecretsDirectoryModule({
       setRevealCountdown(10);
       onTriggerToast("Plaintext decrypted from the vault with a 10s auto-masking timer.");
     } catch {
+      if (version !== revealRequestVersion.current) return;
+      setRevealedValue("");
       onTriggerToast("Unable to reveal this secret.");
     } finally {
-      setRevealing(false);
+      if (version === revealRequestVersion.current) setRevealing(false);
     }
   };
 
+  const canManageSecret = (secret: SecretRecord) =>
+    secret.id === "sec_xss_test" || (canProvision && secret.ownerId === userId);
+
   const handleRotateSecret = async (secret: SecretRecord) => {
+    if (!canManageSecret(secret)) {
+      onTriggerToast("Only the owning team lead can re-encrypt this record.");
+      return;
+    }
     if (secret.id === "sec_xss_test") {
       setXssSimulatedSecret((current) =>
         current
@@ -223,6 +260,10 @@ export default function SecretsDirectoryModule({
   };
 
   const handleDeleteSecret = async (secret: SecretRecord) => {
+    if (!canManageSecret(secret)) {
+      onTriggerToast("Only the owning team lead can delete this record.");
+      return;
+    }
     if (secret.id === "sec_xss_test") {
       setXssSimulatedSecret(null);
       onTriggerToast("Test vector removed from local state.");
@@ -297,22 +338,16 @@ export default function SecretsDirectoryModule({
   }, [allDisplaySecrets]);
 
   // Clipboard copy helpers
-  const copyText = async (text: string, type: "id" | "fingerprint") => {
+  const copyText = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
     } catch {
       onTriggerToast("Clipboard unavailable. Nothing was copied.");
       return;
     }
-    if (type === "id") {
-      setCopiedId(true);
-      setTimeout(() => setCopiedId(false), 2000);
-      onTriggerToast("Secret ID copied to clipboard");
-    } else {
-      setCopiedFingerprint(true);
-      setTimeout(() => setCopiedFingerprint(false), 2000);
-      onTriggerToast("Fingerprint copied to clipboard");
-    }
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 2000);
+    onTriggerToast("Secret ID copied to clipboard");
   };
 
   const handleResetFilters = () => {
@@ -335,8 +370,8 @@ export default function SecretsDirectoryModule({
       lastRotated: "Just now",
       accessCount: 0,
       rotationPolicy: "30 Days",
-      algorithm: "Safe Data Display",
-      fingerprint: "sha256:xss_prevention_verified",
+      algorithm: "Local text rendering",
+      fingerprint: "Local test record",
       maskedValue: "••••••••••••••••",
       plainValue: payload,
       createdAt: new Date().toISOString().split("T")[0],
@@ -344,7 +379,7 @@ export default function SecretsDirectoryModule({
     };
     setXssSimulatedSecret(testRecord);
     setSearchQuery("");
-    onTriggerToast("Injected XSS test vector. Verified: displayed strictly as data, no script execution.");
+    onTriggerToast("Local XSS test vector added. No database record was created.");
   };
 
   return (
@@ -368,7 +403,7 @@ export default function SecretsDirectoryModule({
               Centralized Secrets Directory &amp; Audit Explorer
             </h2>
             <p style={{ color: "var(--muted)", fontSize: "13.5px", maxWidth: "680px" }}>
-              Load authorized vault records from PostgreSQL, filter by environment and classification, and reveal plaintext or rotate encryption on demand. Includes XSS prevention (Task 2), bounded search validation (Task 1), and 10-second auto-masking (Task 4).
+              Load up to 100 authorized vault records from PostgreSQL, filter by environment and classification, and reveal plaintext for 10 seconds on demand. Re-encryption is available only to the owning team lead; rotation-policy values are metadata, not an automatic scheduler.
             </p>
           </div>
 
@@ -419,12 +454,12 @@ export default function SecretsDirectoryModule({
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <ShieldCheck size={18} style={{ color: "var(--emerald)" }} />
-            <strong style={{ fontSize: "13px", color: "var(--text)" }}>Task 2 — XSS Prevention &amp; Safe Data Rendering</strong>
+            <strong style={{ fontSize: "13px", color: "var(--text)" }}>Task 2 — Local XSS Rendering Test</strong>
           </div>
-          <span className="env emerald" style={{ fontSize: "10.5px" }}>XSS Protection Verified</span>
+          <span className="env slate" style={{ fontSize: "10.5px" }}>Local Rendering Test</span>
         </div>
         <p style={{ fontSize: "12px", color: "var(--muted)", margin: 0, lineHeight: "1.5" }}>
-          Test instructor-provided malicious inputs. The application renders user-supplied strings strictly as text data via safe DOM bindings, preventing injected JavaScript from executing in the browser:
+          Test instructor-provided malicious inputs. The application renders these local strings as text through React DOM bindings; this demonstrates the tested rendering path, not browser-wide XSS protection:
         </p>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
           <span style={{ fontSize: "11px", color: "var(--dim)" }}>Simulate Test Vector:</span>
@@ -464,7 +499,7 @@ export default function SecretsDirectoryModule({
         </div>
         {xssTestVector && (
           <div style={{ background: "rgba(52,211,153,0.1)", border: "1px solid rgba(52,211,153,0.3)", borderRadius: "var(--radius)", padding: "8px 12px", fontSize: "11.5px", color: "var(--emerald)" }}>
-            <strong>Outcome:</strong> Malicious input <code>{xssTestVector}</code> is displayed safely in the table as plain text. Zero scripts executed.
+            <strong>Local outcome:</strong> The test string <code>{xssTestVector}</code> is rendered as text in this card. This demonstration is not a browser-wide XSS certification.
           </div>
         )}
       </div>
@@ -473,8 +508,8 @@ export default function SecretsDirectoryModule({
       <div className="stat-grid" style={{ marginBottom: "24px" }}>
         <div className="stat-card">
           <div className="stat-header">
-            <span>Total Managed Secrets</span>
-            <span className="env slate">Global</span>
+            <span>Visible Secrets</span>
+            <span className="env slate">Up to 100</span>
           </div>
           <div className="stat-value">{stats.total}</div>
           <div className="stat-sub">{stats.prodCount} in Production</div>
@@ -550,13 +585,9 @@ export default function SecretsDirectoryModule({
               style={{ background: "transparent", color: "var(--text)", fontSize: "12px", outline: "none" }}
             >
               <option value="ALL" style={{ background: "#f8fbff" }}>All Types</option>
-              <option value="API Key" style={{ background: "#f8fbff" }}>API Key</option>
-              <option value="DB Credential" style={{ background: "#f8fbff" }}>DB Credential</option>
-              <option value="SSH Key" style={{ background: "#f8fbff" }}>SSH Key</option>
-              <option value="TLS Certificate" style={{ background: "#f8fbff" }}>TLS Certificate</option>
-              <option value="OAuth Token" style={{ background: "#f8fbff" }}>OAuth Token</option>
-              <option value="Webhook Secret" style={{ background: "#f8fbff" }}>Webhook Secret</option>
-              <option value="Password" style={{ background: "#f8fbff" }}>Password</option>
+              {SECRET_TYPES.map((secretType) => (
+                <option key={secretType} value={secretType} style={{ background: "#f8fbff" }}>{secretType}</option>
+              ))}
             </select>
           </div>
         </div>
@@ -635,7 +666,7 @@ export default function SecretsDirectoryModule({
             <span>Secret / Service</span>
             <span>Type</span>
             <span>Environment</span>
-            <span>Rotation SLA</span>
+            <span>Updated / Policy</span>
             <span>Access Events</span>
             <span style={{ textAlign: "right" }}>Actions</span>
           </div>
@@ -708,10 +739,13 @@ export default function SecretsDirectoryModule({
               <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
                 <button
                   onClick={() => {
+                    revealRequestVersion.current += 1;
+                    setRevealing(false);
                     setInspectingSecret(secret);
                     setIsRevealed(false);
                     setRevealCountdown(null);
                     setRevealedValue("");
+                    setConfirmDelete(false);
                   }}
                   className="filter-button"
                   style={{ padding: "4px 10px", fontSize: "11.5px", display: "flex", alignItems: "center", gap: "5px" }}
@@ -719,15 +753,17 @@ export default function SecretsDirectoryModule({
                   <Eye size={13} />
                   Inspect
                 </button>
-                <button
-                  onClick={() => void handleRotateSecret(secret)}
-                  disabled={rotatingId === secret.id}
-                  className="filter-button"
-                  style={{ padding: "4px 10px", fontSize: "11.5px", display: "flex", alignItems: "center", gap: "5px", color: "var(--emerald)", opacity: rotatingId === secret.id ? 0.7 : 1 }}
-                >
-                  <RefreshCw size={13} />
-                  {rotatingId === secret.id ? "Rotating…" : "Rotate"}
-                </button>
+                {canManageSecret(secret) && (
+                  <button
+                    onClick={() => void handleRotateSecret(secret)}
+                    disabled={rotatingId === secret.id}
+                    className="filter-button"
+                    style={{ padding: "4px 10px", fontSize: "11.5px", display: "flex", alignItems: "center", gap: "5px", color: "var(--emerald)", opacity: rotatingId === secret.id ? 0.7 : 1 }}
+                  >
+                    <RefreshCw size={13} />
+                    {rotatingId === secret.id ? "Re-encrypting…" : "Re-encrypt"}
+                  </button>
+                )}
               </div>
             </div>
           ))}
@@ -820,8 +856,8 @@ export default function SecretsDirectoryModule({
                   <span style={{ fontSize: "12px", color: "var(--emerald)", fontFamily: "monospace" }}>{inspectingSecret.algorithm}</span>
                 </div>
                 <div>
-                  <span style={{ color: "var(--dim)", fontSize: "10.5px", display: "block" }}>Rotation Policy</span>
-                  <span style={{ fontSize: "12px", color: "var(--text)" }}>{inspectingSecret.rotationPolicy} (Last: {inspectingSecret.lastRotated})</span>
+                  <span style={{ color: "var(--dim)", fontSize: "10.5px", display: "block" }}>Rotation Policy (metadata)</span>
+                  <span style={{ fontSize: "12px", color: "var(--text)" }}>{inspectingSecret.rotationPolicy} · Updated {inspectingSecret.lastRotated}</span>
                 </div>
               </div>
 
@@ -832,30 +868,13 @@ export default function SecretsDirectoryModule({
                   <span style={{ fontFamily: "monospace", fontSize: "12.5px", color: "var(--text)" }}>{inspectingSecret.id}</span>
                 </div>
                 <button
-                  onClick={() => copyText(inspectingSecret.id, "id")}
+                  onClick={() => copyText(inspectingSecret.id)}
                   className="filter-button"
                   style={{ padding: "4px 8px", fontSize: "11px", display: "flex", alignItems: "center", gap: "4px" }}
                 >
                   {copiedId ? <Check size={13} style={{ color: "var(--emerald)" }} /> : <Copy size={13} />}
                   {copiedId ? "Copied" : "Copy ID"}
                 </button>
-              </div>
-
-              {/* SHA-256 Fingerprint */}
-              <div style={{ background: "rgba(255,255,255,0.84)", padding: "10px 14px", borderRadius: "var(--radius)", border: "1px solid var(--border)" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
-                  <span style={{ color: "var(--dim)", fontSize: "10px" }}>Fingerprint</span>
-                  <button
-                    onClick={() => copyText(inspectingSecret.fingerprint, "fingerprint")}
-                    style={{ color: copiedFingerprint ? "var(--emerald)" : "var(--muted)", fontSize: "11px", display: "flex", alignItems: "center", gap: "4px" }}
-                  >
-                    {copiedFingerprint ? <Check size={13} /> : <Copy size={13} />}
-                    {copiedFingerprint ? "Copied" : "Copy"}
-                  </button>
-                </div>
-                <span style={{ fontFamily: "monospace", fontSize: "11px", color: "var(--muted)", wordBreak: "break-all" }}>
-                  {inspectingSecret.fingerprint}
-                </span>
               </div>
 
               {/* Masked Value with 10s auto-mask countdown (Task 4) */}
@@ -888,48 +907,54 @@ export default function SecretsDirectoryModule({
 
             {/* Modal Actions */}
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "20px", paddingTop: "16px", borderTop: "1px solid var(--border)", flexWrap: "wrap", gap: "10px" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <button
-                  onClick={() => void handleRotateSecret(inspectingSecret)}
-                  disabled={rotatingId === inspectingSecret.id || deletingId === inspectingSecret.id}
-                  className="filter-button"
-                  style={{ display: "flex", alignItems: "center", gap: "6px", color: "var(--emerald)", borderColor: "rgba(52,211,153,0.3)", opacity: rotatingId === inspectingSecret.id ? 0.7 : 1 }}
-                >
-                  <RefreshCw size={13} />
-                  {rotatingId === inspectingSecret.id ? "Rotating…" : "Rotate Secret Now"}
-                </button>
-                <button
-                  onClick={() => void handleDeleteSecret(inspectingSecret)}
-                  disabled={deletingId === inspectingSecret.id || rotatingId === inspectingSecret.id}
-                  className="filter-button"
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    color: "var(--crimson)",
-                    borderColor: confirmDelete ? "var(--crimson)" : "rgba(239,68,68,0.3)",
-                    background: confirmDelete ? "rgba(239,68,68,0.15)" : "transparent",
-                    opacity: deletingId === inspectingSecret.id ? 0.7 : 1,
-                  }}
-                  title="Permanently remove this secret from the database"
-                >
-                  <Trash2 size={13} />
-                  {deletingId === inspectingSecret.id
-                    ? "Deleting…"
-                    : confirmDelete
-                    ? "Confirm Delete?"
-                    : "Delete"}
-                </button>
-                {confirmDelete && (
+              {canManageSecret(inspectingSecret) ? (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                   <button
-                    onClick={() => setConfirmDelete(false)}
+                    onClick={() => void handleRotateSecret(inspectingSecret)}
+                    disabled={rotatingId === inspectingSecret.id || deletingId === inspectingSecret.id}
                     className="filter-button"
-                    style={{ fontSize: "11px", padding: "4px 8px" }}
+                    style={{ display: "flex", alignItems: "center", gap: "6px", color: "var(--emerald)", borderColor: "rgba(52,211,153,0.3)", opacity: rotatingId === inspectingSecret.id ? 0.7 : 1 }}
                   >
-                    Cancel
+                    <RefreshCw size={13} />
+                    {rotatingId === inspectingSecret.id ? "Re-encrypting…" : "Re-encrypt Stored Value"}
                   </button>
-                )}
-              </div>
+                  <button
+                    onClick={() => void handleDeleteSecret(inspectingSecret)}
+                    disabled={deletingId === inspectingSecret.id || rotatingId === inspectingSecret.id}
+                    className="filter-button"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      color: "var(--crimson)",
+                      borderColor: confirmDelete ? "var(--crimson)" : "rgba(239,68,68,0.3)",
+                      background: confirmDelete ? "rgba(239,68,68,0.15)" : "transparent",
+                      opacity: deletingId === inspectingSecret.id ? 0.7 : 1,
+                    }}
+                    title={inspectingSecret.id === "sec_xss_test" ? "Remove the local test record" : "Permanently remove this secret from the database"}
+                  >
+                    <Trash2 size={13} />
+                    {deletingId === inspectingSecret.id
+                      ? "Deleting…"
+                      : confirmDelete
+                      ? "Confirm Delete?"
+                      : "Delete"}
+                  </button>
+                  {confirmDelete && (
+                    <button
+                      onClick={() => setConfirmDelete(false)}
+                      className="filter-button"
+                      style={{ fontSize: "11px", padding: "4px 8px" }}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <span style={{ fontSize: "11.5px", color: "var(--muted)" }}>
+                  Read-only access. Only the owning team lead can re-encrypt or delete this record.
+                </span>
+              )}
               <button
                 onClick={closeInspection}
                 className="primary-button"
